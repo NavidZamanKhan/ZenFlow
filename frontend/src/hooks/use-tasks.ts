@@ -40,66 +40,107 @@ function taskErrorMessage(error: unknown, fallback: string): string {
   return fallback
 }
 
+const EMPTY_TASKS: Task[] = []
+
 export function useTasks() {
   const { user } = useAuth()
   const userEmail = user?.email ?? ''
   const cacheKey = userEmail ? `${userEmail}:tasks` : ''
 
-  const [tasks, setTasks] = useState<Task[]>(() => {
-    return cacheKey ? clientCache.get<Task[]>(cacheKey) ?? [] : []
-  })
-  const [loading, setLoading] = useState<boolean>(() => {
-    return !cacheKey || !clientCache.has(cacheKey)
-  })
-  const [error, setError] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
+  const requestKey = cacheKey ? `${cacheKey}:${reloadKey}` : ''
+  const [state, setState] = useState<{
+    cacheKey: string
+    tasks: Task[]
+    settledKey: string
+    error: string | null
+    errorKey: string
+  }>(() => {
+    const cached = cacheKey ? clientCache.get<Task[]>(cacheKey) : undefined
+    return {
+      cacheKey,
+      tasks: cached ?? EMPTY_TASKS,
+      settledKey: cached ? `${cacheKey}:0` : '',
+      error: null,
+      errorKey: '',
+    }
+  })
+
+  const cachedTasks = cacheKey ? clientCache.get<Task[]>(cacheKey) : undefined
+  const tasks = !cacheKey
+    ? EMPTY_TASKS
+    : state.cacheKey === cacheKey
+      ? state.tasks
+      : (cachedTasks ?? EMPTY_TASKS)
+  const loading = !user || !cacheKey
+    ? true
+    : cachedTasks === undefined && state.settledKey !== requestKey
+  const error = cacheKey && state.errorKey === requestKey ? state.error : null
+
+  const applyTasks = useCallback(
+    (next: Task[]) => {
+      setState((prev) => ({
+        ...prev,
+        cacheKey,
+        tasks: next,
+        settledKey: requestKey,
+      }))
+    },
+    [cacheKey, requestKey],
+  )
 
   useEffect(() => {
     if (!cacheKey) return
     const unsubscribe = clientCache.subscribe(cacheKey, () => {
       const cached = clientCache.get<Task[]>(cacheKey)
       if (cached) {
-        setTasks(cached)
-        setLoading(false)
+        setState((prev) => ({
+          ...prev,
+          cacheKey,
+          tasks: cached,
+          settledKey: requestKey,
+        }))
       }
     })
     return unsubscribe
-  }, [cacheKey])
+  }, [cacheKey, requestKey])
 
   useEffect(() => {
     if (!user || !cacheKey) return
     let cancelled = false
 
-    if (!clientCache.has(cacheKey)) {
-      setLoading(true)
-    }
-    setError(null)
-
     apiGetTasks()
       .then((records) => {
         if (!cancelled) {
           clientCache.set(cacheKey, records)
-          setTasks(records)
-          setError(null)
+          setState({
+            cacheKey,
+            tasks: records,
+            settledKey: requestKey,
+            error: null,
+            errorKey: '',
+          })
         }
       })
       .catch((err: unknown) => {
         console.error('Failed to load tasks', err)
         if (!cancelled) {
           const message = taskErrorMessage(err, 'Could not load your tasks.')
-          setError(message)
+          setState((prev) => ({
+            ...prev,
+            settledKey: requestKey,
+            error: message,
+            errorKey: requestKey,
+          }))
           if (!clientCache.has(cacheKey)) {
             toast.error(message)
           }
         }
       })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
-      })
     return () => {
       cancelled = true
     }
-  }, [user, cacheKey, reloadKey])
+  }, [user, cacheKey, requestKey])
 
   const reload = useCallback(() => {
     setReloadKey((key) => key + 1)
@@ -126,7 +167,7 @@ export function useTasks() {
       // Optimistic 0ms insert
       const optimisticList = [optimisticTask, ...currentList]
       clientCache.set(cacheKey, optimisticList)
-      setTasks(optimisticList)
+      applyTasks(optimisticList)
       toast.success('Task created')
 
       // Fire network request in background
@@ -135,20 +176,20 @@ export function useTasks() {
           const current = clientCache.get<Task[]>(cacheKey) ?? optimisticList
           const syncedList = current.map((t) => (t.id === tempId ? created : t))
           clientCache.set(cacheKey, syncedList)
-          setTasks(syncedList)
+          applyTasks(syncedList)
         })
         .catch((err: unknown) => {
           console.error('Failed to create task', err)
           const current = clientCache.get<Task[]>(cacheKey) ?? optimisticList
           const rolledBackList = current.filter((t) => t.id !== tempId)
           clientCache.set(cacheKey, rolledBackList)
-          setTasks(rolledBackList)
+          applyTasks(rolledBackList)
           toast.error(taskErrorMessage(err, 'Could not create the task.'))
         })
 
       return true
     },
-    [cacheKey, tasks],
+    [cacheKey, tasks, applyTasks],
   )
 
   const updateTask = useCallback(
@@ -163,7 +204,7 @@ export function useTasks() {
         t.id === id ? { ...t, ...patch, updatedAt: now } : t,
       )
       clientCache.set(cacheKey, optimisticList)
-      setTasks(optimisticList)
+      applyTasks(optimisticList)
       if (!options?.silent) {
         toast.success(options?.successMessage ?? 'Task updated')
       }
@@ -174,20 +215,20 @@ export function useTasks() {
           const current = clientCache.get<Task[]>(cacheKey) ?? optimisticList
           const syncedList = current.map((t) => (t.id === id ? updated : t))
           clientCache.set(cacheKey, syncedList)
-          setTasks(syncedList)
+          applyTasks(syncedList)
         })
         .catch((err: unknown) => {
           console.error('Failed to update task', err)
           const current = clientCache.get<Task[]>(cacheKey) ?? optimisticList
           const rolledBackList = current.map((t) => (t.id === id ? originalTask : t))
           clientCache.set(cacheKey, rolledBackList)
-          setTasks(rolledBackList)
+          applyTasks(rolledBackList)
           toast.error(taskErrorMessage(err, 'Could not update the task.'))
         })
 
       return true
     },
-    [cacheKey, tasks],
+    [cacheKey, tasks, applyTasks],
   )
 
   const deleteTask = useCallback(
@@ -199,7 +240,7 @@ export function useTasks() {
       // Optimistic 0ms delete
       const optimisticList = currentList.filter((t) => t.id !== id)
       clientCache.set(cacheKey, optimisticList)
-      setTasks(optimisticList)
+      applyTasks(optimisticList)
       toast.success('Task deleted')
 
       apiDeleteTask(id).catch((err: unknown) => {
@@ -207,13 +248,13 @@ export function useTasks() {
         const current = clientCache.get<Task[]>(cacheKey) ?? optimisticList
         const rolledBackList = [...current, originalTask]
         clientCache.set(cacheKey, rolledBackList)
-        setTasks(rolledBackList)
+        applyTasks(rolledBackList)
         toast.error(taskErrorMessage(err, 'Could not delete the task.'))
       })
 
       return true
     },
-    [cacheKey, tasks],
+    [cacheKey, tasks, applyTasks],
   )
 
   const toggleTask = useCallback(

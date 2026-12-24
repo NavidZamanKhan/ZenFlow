@@ -1,6 +1,6 @@
 'use client'
 
-import { memo, useCallback } from 'react'
+import { memo, useCallback, useMemo } from 'react'
 import { Greeting } from './greeting'
 import { TasksCard } from './cards/tasks-card'
 import { ProductivityCard } from './cards/productivity-card'
@@ -9,9 +9,10 @@ import { ExpensesCard } from './cards/expenses-card'
 import { ErrorState } from '@/components/shared/state-blocks'
 import { useTasks } from '@/hooks/use-tasks'
 import { useDayRange, useEvents } from '@/hooks/use-events'
-import { useExpenses } from '@/hooks/use-expenses'
+import { useAnalyticsSummary } from '@/hooks/use-analytics-summary'
 import { useBudget } from '@/hooks/use-budget'
 import { useReminders } from '@/hooks/use-reminders'
+import { monthDateRange } from '@/lib/insights-from-summary'
 
 // The lifted stores update independently. Memoized card boundaries let an
 // expense change skip task/productivity/reminder renders, and vice versa.
@@ -45,19 +46,22 @@ export function ContentGrid() {
     reload: reloadEvents,
     updateEvent,
   } = useEvents(upcomingRange)
+  const currentMonthRange = useMemo(() => monthDateRange(), [])
   const {
-    expenses,
+    summary: expenseSummary,
     loading: expensesLoading,
     error: expensesError,
     reload: reloadExpenses,
-  } = useExpenses()
+  } = useAnalyticsSummary(currentMonthRange)
   const { budget, hasBudget, loading: budgetLoading } = useBudget()
   const {
     reminders: scheduledReminders,
     loading: remindersLoading,
     createReminder,
+    updateReminder,
     snoozeReminder,
     cancelReminder,
+    deleteReminder,
   } = useReminders()
 
   const remainingTasks = tasks.filter((task) => !task.completed).length
@@ -113,12 +117,14 @@ export function ContentGrid() {
           onUpdateTask={snoozeTask}
           onUpdateEvent={snoozeEvent}
           onCreateReminder={createReminder}
+          onUpdateReminder={updateReminder}
           onSnoozeReminder={snoozeReminder}
           onCancelReminder={cancelReminder}
+          onDeleteReminder={deleteReminder}
         />
 
         <MemoExpensesCard
-          expenses={expenses}
+          summary={expenseSummary}
           budget={budget}
           hasBudget={hasBudget}
           loading={expensesLoading || budgetLoading}

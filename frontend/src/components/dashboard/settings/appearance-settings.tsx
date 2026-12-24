@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
 import { Controller, useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { Laptop, Moon, Palette, Sun } from 'lucide-react'
@@ -58,6 +58,10 @@ const DENSITY_OPTIONS = [
   { value: 'compact', label: 'Compact' },
 ] as const
 
+const emptySubscribe = () => () => {}
+const getClientSnapshot = () => true
+const getServerSnapshot = () => false
+
 export function AppearanceSettingsSection({
   appearance,
   onSave,
@@ -66,11 +70,7 @@ export function AppearanceSettingsSection({
   onSave: (appearance: AppearanceSettings) => boolean
 }) {
   const { theme: activeTheme, setTheme, resolvedTheme } = useTheme()
-  const [mounted, setMounted] = useState(false)
-
-  useEffect(() => {
-    setMounted(true)
-  }, [])
+  const mounted = useSyncExternalStore(emptySubscribe, getClientSnapshot, getServerSnapshot)
 
   const currentTheme = (mounted && activeTheme
     ? activeTheme

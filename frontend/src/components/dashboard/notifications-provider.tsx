@@ -4,12 +4,16 @@ import {
   createContext,
   useCallback,
   useContext,
-  useEffect,
   useMemo,
-  useState,
+  useSyncExternalStore,
   type ReactNode,
 } from 'react'
+import { useAuth } from '@/lib/auth'
 import { deriveNotifications } from '@/lib/notifications'
+import {
+  normalizeNotificationUserId,
+  notificationReadStateStore,
+} from '@/lib/notification-read-state'
 import { useTasks } from '@/hooks/use-tasks'
 import { useExpenses } from '@/hooks/use-expenses'
 import { useBudget } from '@/hooks/use-budget'
@@ -29,29 +33,6 @@ type NotificationsContextValue = {
   markAllAsRead: () => void
 }
 
-const READ_STORAGE_KEY = 'zenflow:read_notifications'
-
-function getStoredReadIds(): Set<string> {
-  if (typeof window === 'undefined') return new Set()
-  try {
-    const raw = localStorage.getItem(READ_STORAGE_KEY)
-    if (!raw) return new Set()
-    const parsed = JSON.parse(raw)
-    return new Set(Array.isArray(parsed) ? parsed : [])
-  } catch {
-    return new Set()
-  }
-}
-
-function saveStoredReadIds(ids: Set<string>): void {
-  if (typeof window === 'undefined') return
-  try {
-    localStorage.setItem(READ_STORAGE_KEY, JSON.stringify(Array.from(ids)))
-  } catch {
-    // Ignore storage quota errors
-  }
-}
-
 function sortNotifications(list: Notification[]): Notification[] {
   return [...list].sort((a, b) => {
     if (a.read !== b.read) return a.read ? 1 : -1
@@ -64,6 +45,9 @@ const NotificationsContext = createContext<NotificationsContextValue | null>(
 )
 
 export function NotificationsProvider({ children }: { children: ReactNode }) {
+  const { user } = useAuth()
+  const userId = normalizeNotificationUserId(user?.id)
+
   const { tasks } = useTasks()
   const { expenses } = useExpenses()
   const { budget } = useBudget()
@@ -77,17 +61,22 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
     markAllRead: markAllRemindersRead,
   } = useReminderNotifications()
 
-  const [readIds, setReadIds] = useState<Set<string>>(() => new Set())
+  const getReadIdsSnapshot = useCallback(
+    () => notificationReadStateStore.getSnapshot(userId),
+    [userId],
+  )
 
-  // Hydrate read IDs on mount
-  useEffect(() => {
-    setReadIds(getStoredReadIds())
-  }, [])
+  const readIds = useSyncExternalStore(
+    notificationReadStateStore.subscribe,
+    getReadIdsSnapshot,
+    notificationReadStateStore.getServerSnapshot,
+  )
 
   // Derived (client-side) notifications: tasks, events, budget thresholds.
   // Budget alerts honour the user's configurable `warningThresholds` and are
   // evaluated after converting every amount into the display currency.
   const derived = useMemo(() => {
+    if (!userId) return []
     return deriveNotifications({
       tasks,
       expenses,
@@ -97,12 +86,12 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
       currency,
       convert,
     })
-  }, [tasks, expenses, budget, events, readIds, currency, convert])
+  }, [userId, tasks, expenses, budget, events, readIds, currency, convert])
 
   // Server-side reminder notifications (fired by the scheduler).
   const reminderNotifications = useMemo(
-    () => reminderItems.map(toNotification),
-    [reminderItems],
+    () => (userId ? reminderItems.map(toNotification) : []),
+    [userId, reminderItems],
   )
 
   const notifications = useMemo(
@@ -116,30 +105,23 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
   )
 
   const markAsRead = useCallback((id: string) => {
+    if (!userId) return
     const serverId = fromReminderNotificationId(id)
     if (serverId) {
       void markReminderRead(serverId)
       return
     }
-    setReadIds((prev) => {
-      const next = new Set(prev)
-      next.add(id)
-      saveStoredReadIds(next)
-      return next
-    })
-  }, [markReminderRead])
+    notificationReadStateStore.markRead(userId, [id])
+  }, [userId, markReminderRead])
 
   const markAllAsRead = useCallback(() => {
+    if (!userId) return
     void markAllRemindersRead()
-    setReadIds((prev) => {
-      const next = new Set(prev)
-      for (const n of derived) {
-        next.add(n.id)
-      }
-      saveStoredReadIds(next)
-      return next
-    })
-  }, [derived, markAllRemindersRead])
+    notificationReadStateStore.markRead(
+      userId,
+      derived.map((n) => n.id),
+    )
+  }, [userId, derived, markAllRemindersRead])
 
   const value = useMemo(
     () => ({ notifications, unreadCount, markAsRead, markAllAsRead }),

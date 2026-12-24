@@ -421,18 +421,26 @@ class AuthService:
     # Password Management & Account Deletion
     # ------------------------------------------------------------------
 
-    def set_password(self, user: Any, new_password: str) -> User:
+    def set_password(self, user: Any, new_password: str) -> dict[str, Any]:
         """
         Set a password for an account that does not have a usable password
         (e.g., created via Google OAuth).
+
+        Revokes all pre-existing sessions and issues a fresh token pair inside
+        the same transaction so the calling browser stays authenticated even
+        when SIMPLE_JWT['CHECK_REVOKE_TOKEN'] is enabled.
         """
         if user.has_usable_password():
             raise ValidationError("This account already has a password. Use change password instead.")
 
-        user.set_password(new_password)
-        user.save(update_fields=["password", "updated_at"])
-        logger.info("Password set for OAuth account: %s", user.email)
-        return user
+        with transaction.atomic():
+            user.set_password(new_password)
+            user.save(update_fields=["password", "updated_at"])
+            self._revoke_all_sessions(user)
+            tokens = self._issue_tokens(user)
+
+        logger.info("Password set and other sessions revoked for OAuth account: %s", user.email)
+        return {"user": user, "tokens": tokens}
 
     def send_password_reset_otp(self, user: Any) -> dict[str, str]:
         """

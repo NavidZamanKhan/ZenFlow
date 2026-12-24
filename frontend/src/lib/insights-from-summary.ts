@@ -8,6 +8,9 @@
 import { todayISODate } from '@/lib/dates'
 import type { ExpenseConverter } from '@/lib/expense-stats'
 import type {
+  AnalyticsBucket,
+  AnalyticsLargestExpense,
+  AnalyticsSummary,
   CategoryBreakdown,
   CategoryMovement,
   InsightsAnalytics,
@@ -15,13 +18,27 @@ import type {
   PaymentBreakdown,
   SpendingDay,
   SpendingPoint,
-} from '@/lib/insights-stats'
-import type {
-  AnalyticsBucket,
-  AnalyticsLargestExpense,
-  AnalyticsSummary,
 } from '@/types/analytics'
 import type { ExpenseCategory, PaymentMethod } from '@/types/expense'
+
+export interface CategorySpendingSummary {
+  byCategory: Partial<Record<ExpenseCategory, number>>
+  total: number
+}
+
+/** Inclusive YYYY-MM-01..YYYY-MM-DD bounds for the calendar month of `referenceDate`. */
+export function monthDateRange(referenceDate = todayISODate()): {
+  start: string
+  end: string
+} {
+  const month = monthKey(referenceDate)
+  const [year, monthNum] = month.split('-').map(Number)
+  const lastDay = new Date(Date.UTC(year, monthNum, 0)).getUTCDate()
+  return {
+    start: `${month}-01`,
+    end: `${month}-${String(lastDay).padStart(2, '0')}`,
+  }
+}
 
 function monthKey(isoDate: string): string {
   return isoDate.slice(0, 7)
@@ -73,6 +90,26 @@ function sumTotals(map: Map<string, Totals>): number {
   let total = 0
   for (const value of map.values()) total += value.amount
   return total
+}
+
+/**
+ * Collapse `summary.byCategory` currency buckets into display-currency
+ * per-category totals and their combined sum. Shared by summary-only views
+ * (Overview ExpensesCard, BudgetPage) that do not need raw expense rows.
+ */
+export function summarizeCategorySpending(
+  summary: Pick<AnalyticsSummary, 'byCategory'> | null | undefined,
+  convert: ExpenseConverter,
+): CategorySpendingSummary {
+  if (!summary) return { byCategory: {}, total: 0 }
+  const collapsed = collapse(summary.byCategory, (bucket) => bucket.category, convert)
+  const byCategory: Partial<Record<ExpenseCategory, number>> = {}
+  let total = 0
+  for (const [category, totals] of collapsed.entries()) {
+    byCategory[category as ExpenseCategory] = totals.amount
+    total += totals.amount
+  }
+  return { byCategory, total }
 }
 
 /**

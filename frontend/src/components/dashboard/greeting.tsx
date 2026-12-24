@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useSyncExternalStore } from 'react'
 import { useAuth } from '@/lib/auth'
 
 type GreetingProps = {
@@ -16,6 +16,10 @@ function greetingForHour(hour: number): string {
   return 'Good night'
 }
 
+const emptySubscribe = () => () => {}
+const getGreetingSnapshot = () => greetingForHour(new Date().getHours())
+const getServerGreetingSnapshot = () => 'Hello'
+
 export function Greeting({ remainingTasks = 0, loading = false }: GreetingProps) {
   const { user } = useAuth()
   const displayName = user?.fullName ? user.fullName.split(' ')[0] : 'Maya'
@@ -23,12 +27,12 @@ export function Greeting({ remainingTasks = 0, loading = false }: GreetingProps)
     ? '…'
     : `${remainingTasks} ${remainingTasks === 1 ? 'task' : 'tasks'}`
 
-  // Start neutral so SSR and first client paint match; resolve after mount.
-  const [salutation, setSalutation] = useState('Hello')
-
-  useEffect(() => {
-    setSalutation(greetingForHour(new Date().getHours()))
-  }, [])
+  // Start neutral so SSR and first client paint match; resolve on client snapshot.
+  const salutation = useSyncExternalStore(
+    emptySubscribe,
+    getGreetingSnapshot,
+    getServerGreetingSnapshot,
+  )
 
   return (
     <div className="mb-6 flex flex-wrap items-center justify-between gap-3">

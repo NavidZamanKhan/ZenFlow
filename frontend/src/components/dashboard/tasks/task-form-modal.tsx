@@ -105,7 +105,7 @@ function TaskForm({
   const dueTimeDigitsRef = useRef((task?.dueTime ?? '').replace(/\D/g, ''))
 
   const { onChange: onDueDateChange, ...dueDateField } = register('dueDate')
-  const { onChange: _dueTimeOnChange, ref: dueTimeFieldRef, ...dueTimeField } = register('dueTime')
+  const { ref: dueTimeFieldRef, ...dueTimeField } = register('dueTime')
 
   const handleDueTimeChange = (e: ChangeEvent<HTMLInputElement>) => {
     const input = e.target

@@ -3,25 +3,17 @@
 import { useEffect } from 'react'
 import { Controller, useForm, useWatch } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
-import { ArrowRightLeft, Globe, Loader2, ReceiptText, RefreshCw, Save } from 'lucide-react'
+import { Globe, Loader2, ReceiptText, RefreshCw, Save } from 'lucide-react'
 import { toast } from 'sonner'
 import { z } from 'zod'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { EXPENSE_CATEGORY_META } from '@/lib/expense-meta'
-import { smartConvertCurrency } from '@/lib/currency'
 import { useCurrency } from '@/lib/currency-context'
-import {
-  apiGetBudget,
-  apiGetExpenses,
-  apiUpdateBudget,
-  apiUpdateExpense,
-} from '@/lib/api'
 import {
   EXPENSE_CATEGORIES,
   PAYMENT_METHODS,
 } from '@/types/expense'
-import type { ExpenseCategory } from '@/types/expense'
 import {
   SETTINGS_CURRENCIES,
   type ExpensePreferenceSettings,
@@ -89,7 +81,7 @@ export function ExpensePreferenceSettingsSection({
   preferences: ExpensePreferenceSettings
   onSave: (preferences: ExpensePreferenceSettings) => boolean
 }) {
-  const { rates, rateAgainstUSD, lastUpdated, isLive, loadingRates, refreshRates } = useCurrency()
+  const { rates, lastUpdated, isLive, loadingRates, refreshRates } = useCurrency()
 
   const {
     control,
@@ -152,7 +144,7 @@ export function ExpensePreferenceSettingsSection({
                   onValueChange={(val) => {
                     field.onChange(val)
                     const current = getValues()
-                    onSave({ ...current, currency: val as any })
+                    onSave({ ...current, currency: val as ExpensePreferenceFormValues['currency'] })
                     toast.success('Currency updated and synced with cloud.')
                   }}
                   options={CURRENCY_OPTIONS}

@@ -42,7 +42,7 @@ import { EXPENSE_CATEGORY_META } from '@/lib/expense-meta'
 import { formatDisplayDate } from '@/lib/format'
 import { useCurrency } from '@/lib/currency-context'
 import { useSettings } from '@/hooks/use-settings'
-import type { SpendingPoint } from '@/lib/insights-stats'
+import type { SpendingPoint } from '@/types/analytics'
 import { buildInsightsFromSummary } from '@/lib/insights-from-summary'
 
 const CARD_CLASS = 'bg-white dark:bg-[var(--zf-surface)] rounded-3xl border border-slate-100/80 dark:border-[var(--zf-border)] shadow-sm'

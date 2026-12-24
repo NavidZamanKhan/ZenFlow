@@ -135,7 +135,8 @@ async function ensureCsrfToken(): Promise<string | null> {
         const data = (await res.json()) as { csrfToken?: string }
         setCsrfToken(data.csrfToken)
         return csrfToken
-      } catch {
+      } catch (err) {
+        console.error(`[API] Failed to fetch CSRF token from ${API_BASE}/api/auth/csrf/:`, err)
         return null
       } finally {
         csrfPromise = null
@@ -215,7 +216,8 @@ async function request<T>(
         ...headers,
       },
     })
-  } catch {
+  } catch (err) {
+    console.error(`[API] Network request failed for ${API_BASE}${path}:`, err)
     throw new ApiError(0, ['Cannot reach the server. Is the backend running?'])
   }
 

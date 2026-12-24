@@ -17,144 +17,163 @@ const EXPIRY_SECONDS = 5 * 60 // 5 minutes
 const RESEND_COOLDOWN = 60 // 60 seconds
 
 export function OtpDialog({ open, pendingRegistrationId, email, onClose }: OtpDialogProps) {
+  return (
+    <Modal open={open} title="Verify your email" onClose={onClose}>
+      {open ? (
+        <OtpDialogContent
+          key={pendingRegistrationId}
+          pendingRegistrationId={pendingRegistrationId}
+          email={email}
+          onClose={onClose}
+        />
+      ) : null}
+    </Modal>
+  )
+}
+
+function OtpDialogContent({
+  pendingRegistrationId,
+  email,
+  onClose,
+}: Omit<OtpDialogProps, 'open'>) {
   const { verifyEmail, resendOtp } = useAuth()
 
-  const [digits, setDigits] = useState<string[]>(Array(OTP_LENGTH).fill(''))
+  const [digits, setDigits] = useState<string[]>(() => Array(OTP_LENGTH).fill(''))
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
-  const [expired, setExpired] = useState(false)
 
   // Timers
   const [expiryLeft, setExpiryLeft] = useState(EXPIRY_SECONDS)
   const [resendLeft, setResendLeft] = useState(RESEND_COOLDOWN)
+  const expired = expiryLeft <= 0
 
   const inputRefs = useRef<(HTMLInputElement | null)[]>([])
 
   // -----------------------------------------------------------------------
-  // Reset state when dialog opens
+  // Focus first input after dialog animation
   // -----------------------------------------------------------------------
   useEffect(() => {
-    if (open) {
-      setDigits(Array(OTP_LENGTH).fill(''))
-      setError(null)
-      setSubmitting(false)
-      setExpired(false)
-      setExpiryLeft(EXPIRY_SECONDS)
-      setResendLeft(RESEND_COOLDOWN)
-      // Focus first input after animation
-      setTimeout(() => inputRefs.current[0]?.focus(), 100)
-    }
-  }, [open])
+    const id = setTimeout(() => inputRefs.current[0]?.focus(), 100)
+    return () => clearTimeout(id)
+  }, [])
 
   // -----------------------------------------------------------------------
   // Countdown timers
   // -----------------------------------------------------------------------
   useEffect(() => {
-    if (!open) return
+    if (expired) return
     const id = setInterval(() => {
-      setExpiryLeft((prev) => {
-        if (prev <= 1) {
-          setExpired(true)
-          return 0
-        }
-        return prev - 1
-      })
+      setExpiryLeft((prev) => Math.max(0, prev - 1))
     }, 1000)
     return () => clearInterval(id)
-  }, [open])
+  }, [expired])
 
   useEffect(() => {
-    if (!open || resendLeft <= 0) return
+    if (resendLeft <= 0) return
     const id = setInterval(() => {
       setResendLeft((prev) => Math.max(0, prev - 1))
     }, 1000)
     return () => clearInterval(id)
-  }, [open, resendLeft])
-
-  // -----------------------------------------------------------------------
-  // Input handling
-  // -----------------------------------------------------------------------
-  const handleChange = useCallback((index: number, value: string) => {
-    // Only allow digits
-    const digit = value.replace(/\D/g, '').slice(-1)
-    setDigits((prev) => {
-      const next = [...prev]
-      next[index] = digit
-      return next
-    })
-    setError(null)
-
-    // Auto-advance to next input
-    if (digit && index < OTP_LENGTH - 1) {
-      inputRefs.current[index + 1]?.focus()
-    }
-  }, [])
-
-  const handleKeyDown = useCallback((index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Backspace' && !digits[index] && index > 0) {
-      inputRefs.current[index - 1]?.focus()
-    }
-  }, [digits])
-
-  const handlePaste = useCallback((e: React.ClipboardEvent) => {
-    e.preventDefault()
-    const pasted = e.clipboardData.getData('text').replace(/\D/g, '').slice(0, OTP_LENGTH)
-    if (!pasted) return
-    const next = Array(OTP_LENGTH).fill('')
-    for (let i = 0; i < pasted.length; i++) {
-      next[i] = pasted[i]
-    }
-    setDigits(next)
-    setError(null)
-    // Focus the input after the last pasted digit
-    const focusIdx = Math.min(pasted.length, OTP_LENGTH - 1)
-    inputRefs.current[focusIdx]?.focus()
-  }, [])
+  }, [resendLeft])
 
   // -----------------------------------------------------------------------
   // Submit
   // -----------------------------------------------------------------------
-  const handleSubmit = useCallback(async () => {
-    const otp = digits.join('')
-    if (otp.length !== OTP_LENGTH) {
-      setError('Please enter the full 6-digit code.')
-      return
-    }
-
-    setSubmitting(true)
-    setError(null)
-
-    try {
-      await verifyEmail(pendingRegistrationId, otp)
-      // Success - verifyEmail stores tokens, sets user, and redirects.
-      // The dialog will unmount as part of navigation.
-    } catch (err) {
-      if (err instanceof ApiError) {
-        const msg = Array.isArray(err.errors) ? err.errors[0] : Object.values(err.errors).flat()[0]
-
-        // Check for max-attempts or expired registration - close dialog
-        if (msg?.includes('register again') || msg?.includes('Invalid or expired registration')) {
-          setError(msg)
-          // Close dialog after a short delay so user can read the message
-          setTimeout(() => onClose(), 2500)
-        } else {
-          setError(msg ?? 'Verification failed.')
-        }
-      } else {
-        setError('Something went wrong. Please try again.')
+  const submitCode = useCallback(
+    async (otp: string) => {
+      if (otp.length !== OTP_LENGTH) {
+        setError('Please enter the full 6-digit code.')
+        return
       }
-    } finally {
-      setSubmitting(false)
-    }
-  }, [digits, verifyEmail, pendingRegistrationId, onClose])
+      if (submitting || expired) return
 
-  // Auto-submit when all 6 digits are filled
-  useEffect(() => {
-    if (digits.every((d) => d.length === 1) && !submitting && !expired) {
-      handleSubmit()
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [digits])
+      setSubmitting(true)
+      setError(null)
+
+      try {
+        await verifyEmail(pendingRegistrationId, otp)
+        // Success - verifyEmail stores tokens, sets user, and redirects.
+        // The dialog will unmount as part of navigation.
+      } catch (err) {
+        if (err instanceof ApiError) {
+          const msg = Array.isArray(err.errors) ? err.errors[0] : Object.values(err.errors).flat()[0]
+
+          // Check for max-attempts or expired registration - close dialog
+          if (msg?.includes('register again') || msg?.includes('Invalid or expired registration')) {
+            setError(msg)
+            // Close dialog after a short delay so user can read the message
+            setTimeout(() => onClose(), 2500)
+          } else {
+            setError(msg ?? 'Verification failed.')
+          }
+        } else {
+          setError('Something went wrong. Please try again.')
+        }
+      } finally {
+        setSubmitting(false)
+      }
+    },
+    [submitting, expired, verifyEmail, pendingRegistrationId, onClose],
+  )
+
+  const handleSubmit = useCallback(() => {
+    void submitCode(digits.join(''))
+  }, [digits, submitCode])
+
+  // -----------------------------------------------------------------------
+  // Input handling
+  // -----------------------------------------------------------------------
+  const handleChange = useCallback(
+    (index: number, value: string) => {
+      // Only allow digits
+      const digit = value.replace(/\D/g, '').slice(-1)
+      const next = [...digits]
+      next[index] = digit
+      setDigits(next)
+      setError(null)
+
+      // Auto-advance to next input
+      if (digit && index < OTP_LENGTH - 1) {
+        inputRefs.current[index + 1]?.focus()
+      }
+
+      if (next.every((d) => d.length === 1) && !submitting && !expired) {
+        void submitCode(next.join(''))
+      }
+    },
+    [digits, submitting, expired, submitCode],
+  )
+
+  const handleKeyDown = useCallback(
+    (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+      if (e.key === 'Backspace' && !digits[index] && index > 0) {
+        inputRefs.current[index - 1]?.focus()
+      }
+    },
+    [digits],
+  )
+
+  const handlePaste = useCallback(
+    (e: React.ClipboardEvent) => {
+      e.preventDefault()
+      const pasted = e.clipboardData.getData('text').replace(/\D/g, '').slice(0, OTP_LENGTH)
+      if (!pasted) return
+      const next = Array(OTP_LENGTH).fill('')
+      for (let i = 0; i < pasted.length; i++) {
+        next[i] = pasted[i]
+      }
+      setDigits(next)
+      setError(null)
+      // Focus the input after the last pasted digit
+      const focusIdx = Math.min(pasted.length, OTP_LENGTH - 1)
+      inputRefs.current[focusIdx]?.focus()
+
+      if (next.every((d) => d.length === 1) && !submitting && !expired) {
+        void submitCode(next.join(''))
+      }
+    },
+    [submitting, expired, submitCode],
+  )
 
   // -----------------------------------------------------------------------
   // Resend
@@ -165,7 +184,6 @@ export function OtpDialog({ open, pendingRegistrationId, email, onClose }: OtpDi
       await resendOtp(pendingRegistrationId)
       setResendLeft(RESEND_COOLDOWN)
       setExpiryLeft(EXPIRY_SECONDS)
-      setExpired(false)
       setDigits(Array(OTP_LENGTH).fill(''))
       inputRefs.current[0]?.focus()
     } catch (err) {
@@ -188,8 +206,7 @@ export function OtpDialog({ open, pendingRegistrationId, email, onClose }: OtpDi
   }
 
   return (
-    <Modal open={open} title="Verify your email" onClose={onClose}>
-      <div className="space-y-5">
+    <div className="space-y-5">
         {/* Instructions */}
         <p className="text-sm text-slate-500">
           We sent a 6-digit code to{' '}
@@ -258,7 +275,6 @@ export function OtpDialog({ open, pendingRegistrationId, email, onClose }: OtpDi
             </button>
           )}
         </div>
-      </div>
-    </Modal>
+    </div>
   )
 }

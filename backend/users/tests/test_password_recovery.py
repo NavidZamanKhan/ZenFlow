@@ -357,6 +357,10 @@ class PasswordRecoveryHardeningTests(TestCase):
 
         self.assertEqual(device_a.post("/api/auth/refresh/", {}, format="json").status_code, status.HTTP_401_UNAUTHORIZED)
         self.assertEqual(device_b.post("/api/auth/refresh/", {}, format="json").status_code, status.HTTP_401_UNAUTHORIZED)
+        # With CHECK_REVOKE_TOKEN enabled, existing access tokens on other devices
+        # are also rejected immediately without waiting for expiry.
+        self.assertEqual(device_a.get("/api/auth/me/").status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(device_b.get("/api/auth/me/").status_code, status.HTTP_401_UNAUTHORIZED)
 
 
 class PasswordRecoveryUrlConfigurationTests(TestCase):

@@ -1,0 +1,198 @@
+# ZenFlow Backend - Render Blueprint (Infrastructure as Code)
+#
+# IMPORTANT:
+# - This file is a declarative blueprint only; nothing is deployed or provisioned
+#   automatically without explicit user approval in the Render dashboard/CLI.
+# - All secrets, database URLs, email credentials, and deployment-specific origins
+#   use `sync: false` so Render prompts for them securely and no secrets are stored
+#   in source control.
+# - Plan / billing notice: Render Cron Jobs, Background Workers, and production
+#   Key Value (Redis) instances may require a paid Render plan. If running on a
+#   free tier, you can either deploy only the web service and trigger
+#   `python manage.py fire_due_reminders` from an external scheduled runner, or
+#   upgrade when ready to provision the Cron Job / Celery stack below.
+# - Validate locally with the Render CLI (if installed):
+#     render blueprints validate render.yaml
+
+version: "1"
+
+services:
+  # ----------------------------------------------------------------------------
+  # 1. Django REST API Web Service
+  # ----------------------------------------------------------------------------
+  - type: web
+    name: zenflow-backend
+    runtime: python
+    rootDir: backend
+    buildCommand: ./build.sh
+    startCommand: gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers ${WEB_CONCURRENCY:-3} --timeout 60
+    healthCheckPath: /api/health/
+    envVars:
+      - fromGroup: zenflow-shared
+      - key: WEB_CONCURRENCY
+        value: "3"
+      # Comma-separated hosts (e.g. zenflow-xxxx.onrender.com,api.example.com).
+      - key: ALLOWED_HOSTS
+        sync: false
+      # Production frontend origin (e.g. https://zenflowbd.vercel.app).
+      - key: FRONTEND_URL
+        sync: false
+      # Explicit allowed browser origins for credentialed CORS / CSRF.
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: CSRF_TRUSTED_ORIGINS
+        sync: false
+      # Required for Google OAuth ID-token audience verification.
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      # Cookie attributes: use Lax with same-site custom domain or Next.js proxy;
+      # use None (with Secure=True) only for cross-site deployments.
+      - key: JWT_AUTH_COOKIE_SECURE
+        value: "True"
+      - key: JWT_AUTH_COOKIE_SAMESITE
+        sync: false
+      # Optional shared Redis cache URL for DRF auth throttle counters across
+      # Gunicorn workers (falls back to per-worker LocMemCache when unset).
+      - key: CACHE_URL
+        sync: false
+
+  # ----------------------------------------------------------------------------
+  # 2. Headless Reminder Scheduler (Render Cron Job)
+  # ----------------------------------------------------------------------------
+  # Runs `python manage.py fire_due_reminders` every minute (UTC) so scheduled
+  # reminders fire automatically (creating in-app notifications and sending
+  # emails) even when no user has the frontend open.
+  #
+  # Uses `pip install -r requirements.txt` rather than `./build.sh` so cron
+  # builds do not race with web deploys on `migrate` / `collectstatic`.
+  # Note: Render Cron Jobs require a paid Render plan; if unavailable, see the
+  # Celery + Redis alternative below or use an external cron trigger.
+  - type: cron
+    name: zenflow-reminder-scheduler
+    runtime: python
+    rootDir: backend
+    schedule: "* * * * *"
+    buildCommand: pip install -r requirements.txt
+    startCommand: python manage.py fire_due_reminders
+    envVars:
+      - fromGroup: zenflow-shared
+
+  # ----------------------------------------------------------------------------
+  # Optional Housekeeping Cron (commented out by default)
+  # ----------------------------------------------------------------------------
+  # Prunes expired SimpleJWT outstanding/blacklisted tokens daily (see README).
+  #
+  # - type: cron
+  #   name: zenflow-flush-expired-tokens
+  #   runtime: python
+  #   rootDir: backend
+  #   schedule: "0 3 * * *"
+  #   buildCommand: pip install -r requirements.txt
+  #   startCommand: python manage.py flushexpiredtokens
+  #   envVars:
+  #     - fromGroup: zenflow-shared
+
+  # ----------------------------------------------------------------------------
+  # Alternative Architecture: Celery Worker + Celery Beat + Render Key Value (Redis)
+  # ----------------------------------------------------------------------------
+  # Instead of the Render Cron Job above, you can run ZenFlow's built-in Celery
+  # Beat schedule (`CELERY_BEAT_SCHEDULE["dispatch-due-reminders"]` in
+  # `backend/config/settings.py`) backed by Render Key Value (Valkey/Redis).
+  # This also provides a shared Redis `CACHE_URL` for DRF throttling.
+  # Note: Render Background Workers and production Key Value plans are paid
+  # services (and free Key Value instances are ephemeral and not suited for
+  # durable broker workloads). Only enable one scheduler mechanism (Cron Job OR
+  # Celery Beat) unless intentionally relying on DB row-level `SKIP LOCKED`
+  # deduplication.
+  #
+  # - type: keyvalue
+  #   name: zenflow-redis
+  #   plan: starter
+  #   ipAllowList: [] # internal network access only
+  #
+  # - type: worker
+  #   name: zenflow-celery-worker
+  #   runtime: python
+  #   rootDir: backend
+  #   buildCommand: pip install -r requirements.txt
+  #   startCommand: celery -A config worker --loglevel=info
+  #   envVars:
+  #     - fromGroup: zenflow-shared
+  #     - key: REDIS_URL
+  #       fromService:
+  #         type: keyvalue
+  #         name: zenflow-redis
+  #         property: connectionString
+  #     - key: CELERY_BROKER_URL
+  #       fromService:
+  #         type: keyvalue
+  #         name: zenflow-redis
+  #         property: connectionString
+  #     - key: REMINDER_DISPATCH_INTERVAL_SECONDS
+  #       value: "60"
+  #
+  # - type: worker
+  #   name: zenflow-celery-beat
+  #   runtime: python
+  #   rootDir: backend
+  #   buildCommand: pip install -r requirements.txt
+  #   startCommand: celery -A config beat --loglevel=info
+  #   envVars:
+  #     - fromGroup: zenflow-shared
+  #     - key: REDIS_URL
+  #       fromService:
+  #         type: keyvalue
+  #         name: zenflow-redis
+  #         property: connectionString
+  #     - key: CELERY_BROKER_URL
+  #       fromService:
+  #         type: keyvalue
+  #         name: zenflow-redis
+  #         property: connectionString
+  #     - key: REMINDER_DISPATCH_INTERVAL_SECONDS
+  #       value: "60"
+  #
+  # (For a single-worker deployment, you may alternatively combine worker + beat
+  # into one worker service with:
+  #   startCommand: celery -A config worker --beat --loglevel=info
+  # and wire `CACHE_URL` on `zenflow-backend` to `zenflow-redis` via `fromService`.)
+
+# ------------------------------------------------------------------------------
+# Shared Environment Group (Web + Reminder Scheduler)
+# ------------------------------------------------------------------------------
+envVarGroups:
+  - name: zenflow-shared
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.13.7"
+      - key: DEBUG
+        value: "False"
+      # Mandatory strong Django SECRET_KEY (DEBUG=False refuses default/insecure keys).
+      - key: SECRET_KEY
+        sync: false
+      # PostgreSQL connection string (e.g. Supabase or Render Postgres).
+      - key: DATABASE_URL
+        sync: false
+      # Email delivery: ZenFlow prefers BREVO_API_KEY, then RESEND_API_KEY,
+      # then Django SMTP (EMAIL_HOST_USER + EMAIL_HOST_PASSWORD).
+      - key: BREVO_API_KEY
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: RESEND_FROM_EMAIL
+        sync: false
+      - key: EMAIL_HOST
+        value: smtp.gmail.com
+      - key: EMAIL_PORT
+        value: "587"
+      - key: EMAIL_USE_TLS
+        value: "True"
+      - key: EMAIL_HOST_USER
+        sync: false
+      - key: EMAIL_HOST_PASSWORD
+        sync: false
+      - key: DEFAULT_FROM_EMAIL
+        sync: false
+      # Max email delivery attempts before marking a reminder "failed".
+      - key: REMINDER_EMAIL_MAX_ATTEMPTS
+        value: "5"
