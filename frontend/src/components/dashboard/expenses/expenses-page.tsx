@@ -60,7 +60,6 @@ export function ExpensesPage() {
     deleteExpense,
   } = useExpenses()
   const {
-    budget,
     displayMonthlyTotal,
     hasBudget,
     loading: budgetLoading,

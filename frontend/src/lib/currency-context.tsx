@@ -34,25 +34,27 @@ export function CurrencyProvider({ children }: { children: React.ReactNode }) {
   const [rates, setRates] = useState<Record<CurrencyCode, number>>(FALLBACK_RATES_USD_BASE)
   const [lastUpdated, setLastUpdated] = useState<string>('Live')
   const [isLive, setIsLive] = useState<boolean>(true)
-  const [loadingRates, setLoadingRates] = useState<boolean>(false)
-
-  const loadRates = useCallback(async (force = false) => {
-    setLoadingRates(true)
-    try {
-      const data = await fetchExchangeRates(force)
-      setRates(data.rates)
-      setLastUpdated(data.lastUpdated)
-      setIsLive(data.isLive)
-    } catch {
-      // Fallback already handled
-    } finally {
-      setLoadingRates(false)
-    }
-  }, [])
+  const [loadingRates, setLoadingRates] = useState<boolean>(true)
 
   useEffect(() => {
-    loadRates()
-  }, [loadRates])
+    let cancelled = false
+    fetchExchangeRates(false)
+      .then((data) => {
+        if (cancelled) return
+        setRates(data.rates)
+        setLastUpdated(data.lastUpdated)
+        setIsLive(data.isLive)
+      })
+      .catch(() => {
+        // Fallback already handled
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingRates(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   const convert = useCallback(
     (amount: number, fromCurrency?: CurrencyCode): number => {
@@ -70,8 +72,18 @@ export function CurrencyProvider({ children }: { children: React.ReactNode }) {
   )
 
   const refreshRates = useCallback(async () => {
-    await loadRates(true)
-  }, [loadRates])
+    setLoadingRates(true)
+    try {
+      const data = await fetchExchangeRates(true)
+      setRates(data.rates)
+      setLastUpdated(data.lastUpdated)
+      setIsLive(data.isLive)
+    } catch {
+      // Fallback already handled
+    } finally {
+      setLoadingRates(false)
+    }
+  }, [])
 
   const meta = CURRENCY_METADATA[activeCurrency] || CURRENCY_METADATA.BDT
   const rateAgainstUSD = rates[activeCurrency] || 1

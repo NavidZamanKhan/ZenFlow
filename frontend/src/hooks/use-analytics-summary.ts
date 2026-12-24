@@ -66,7 +66,7 @@ export function useAnalyticsSummary(params: AnalyticsSummaryParams = {}) {
       })
       .catch((err: unknown) => {
         console.error('Failed to load analytics summary', err)
-        if (!cancelled) setError('Could not load your insights.')
+        if (!cancelled) setError('Could not load your spending summary.')
       })
       .finally(() => {
         if (!cancelled) setLoading(false)

@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 import dj_database_url
 from decouple import config
+from django.core.exceptions import ImproperlyConfigured
 
 # ------------------------------------------------------------------------------
 # Base Directory
@@ -23,9 +24,34 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Security
 # ------------------------------------------------------------------------------
 
-SECRET_KEY = config("SECRET_KEY", default="django-insecure-zenflow-dev-secret-key-change-in-prod")
+_DEV_FALLBACK_SECRET_KEY = "django-insecure-zenflow-dev-secret-key-change-in-prod"
+_INSECURE_SECRET_KEY_PREFIX = "django-insecure-"
+
+
+def _resolve_secret_key(raw_key: str | None, debug: bool) -> str:
+    """
+    Resolve Django's SECRET_KEY safely.
+
+    - In development (DEBUG=True), falls back to a deterministic dev key if
+      SECRET_KEY is unset or blank.
+    - In production (DEBUG=False), refuses missing, empty, hardcoded fallback,
+      or 'django-insecure-*' keys so deployments fail closed on startup.
+    """
+    key = (raw_key or "").strip()
+    if debug:
+        return key or _DEV_FALLBACK_SECRET_KEY
+
+    if not key or key == _DEV_FALLBACK_SECRET_KEY or key.startswith(_INSECURE_SECRET_KEY_PREFIX):
+        raise ImproperlyConfigured(
+            "SECRET_KEY must be set to a strong, non-default value when DEBUG=False "
+            "(empty values and 'django-insecure-*' keys are not allowed in production)."
+        )
+    return key
+
 
 DEBUG = config("DEBUG", default=False, cast=bool)
+
+SECRET_KEY = _resolve_secret_key(config("SECRET_KEY", default=""), DEBUG)
 
 ALLOWED_HOSTS = [
     host.strip()
@@ -231,11 +257,11 @@ SIMPLE_JWT = {
     "AUTH_HEADER_TYPES": ("Bearer",),
     "USER_ID_FIELD": "id",
     "USER_ID_CLAIM": "user_id",
-    # Opt-in: embed a digest of the password hash in every token so *access*
-    # tokens (not just refresh tokens) stop working the moment the password
-    # changes. Tokens issued before this is switched on carry no digest and are
-    # rejected, i.e. enabling it signs every current user out once.
-    "CHECK_REVOKE_TOKEN": config("JWT_CHECK_REVOKE_TOKEN", default=False, cast=bool),
+    # Embed a digest of the password hash in every token so *access* tokens
+    # (not just refresh tokens) stop working the moment the password changes.
+    # Enabled by default; set JWT_CHECK_REVOKE_TOKEN=False only if a deployment
+    # requires a temporary grace period for pre-existing tokens without the claim.
+    "CHECK_REVOKE_TOKEN": config("JWT_CHECK_REVOKE_TOKEN", default=True, cast=bool),
     "REVOKE_TOKEN_CLAIM": "hash_password",
 }
 
@@ -443,14 +469,23 @@ DEFAULT_PRODUCTION_ORIGINS = [
 ]
 
 
+def _default_origins_str(debug: bool) -> str:
+    """Return the default comma-separated origin list for the given DEBUG mode."""
+    if debug:
+        return ",".join([*DEV_DEFAULT_ORIGINS, *DEFAULT_PRODUCTION_ORIGINS])
+    return ",".join(DEFAULT_PRODUCTION_ORIGINS)
+
+
 def _parse_origins(
     raw: str | list[str] | tuple[str, ...],
     extra_defaults: list[str] | None = None,
+    include_dev_defaults: bool = False,
 ) -> list[str]:
     """
     Parse comma-separated origins from environment variables or string lists,
     normalizing each origin, discarding invalid entries, avoiding duplicates,
-    and preserving localhost development origins.
+    and appending localhost development origins only when ``include_dev_defaults``
+    is True (i.e. DEBUG mode).
     """
     origins: list[str] = []
     items = raw.split(",") if isinstance(raw, str) else list(raw)
@@ -460,11 +495,11 @@ def _parse_origins(
         if cleaned and cleaned not in origins:
             origins.append(cleaned)
 
-    # Always preserve localhost development origins
-    for dev_origin in DEV_DEFAULT_ORIGINS:
-        cleaned_dev = _normalize_origin(dev_origin)
-        if cleaned_dev and cleaned_dev not in origins:
-            origins.append(cleaned_dev)
+    if include_dev_defaults:
+        for dev_origin in DEV_DEFAULT_ORIGINS:
+            cleaned_dev = _normalize_origin(dev_origin)
+            if cleaned_dev and cleaned_dev not in origins:
+                origins.append(cleaned_dev)
 
     if extra_defaults:
         for extra in extra_defaults:
@@ -475,11 +510,12 @@ def _parse_origins(
     return origins
 
 
-_DEFAULT_ORIGINS_STR = "http://localhost:3000,http://127.0.0.1:3000,https://zenflowbd.vercel.app"
+_DEFAULT_ORIGINS_STR = _default_origins_str(DEBUG)
 
 CORS_ALLOWED_ORIGINS = _parse_origins(
     config("CORS_ALLOWED_ORIGINS", default=_DEFAULT_ORIGINS_STR),
     extra_defaults=DEFAULT_PRODUCTION_ORIGINS,
+    include_dev_defaults=DEBUG,
 )
 
 CORS_ALLOW_ALL_ORIGINS = config("CORS_ALLOW_ALL_ORIGINS", default=False, cast=bool)
@@ -493,6 +529,7 @@ CORS_ALLOW_CREDENTIALS = True
 CSRF_TRUSTED_ORIGINS = _parse_origins(
     config("CSRF_TRUSTED_ORIGINS", default=_DEFAULT_ORIGINS_STR),
     extra_defaults=DEFAULT_PRODUCTION_ORIGINS,
+    include_dev_defaults=DEBUG,
 )
 
 # The frontend must be trusted for CSRF (cookie auth + X-CSRFToken header) and

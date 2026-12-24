@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { Bell, BellPlus, Check, Clock3, Mail, X } from 'lucide-react'
+import { AlertCircle, Bell, BellPlus, Check, Clock3, Mail, Pencil, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { formatDate, formatTime, todayISODate, toISODate, toISODateTimeLocal } from '@/lib/dates'
 import { AnimatedItem, AnimatedList } from '@/components/ui/animated-list'
@@ -53,8 +53,13 @@ type RemindersCardProps = {
     patch: Partial<Pick<CalendarEvent, 'start' | 'end' | 'allDay' | 'title' | 'description'>>,
   ) => Promise<boolean>
   onCreateReminder?: (input: ReminderInput) => Promise<boolean>
+  onUpdateReminder?: (
+    id: string,
+    patch: Partial<ReminderInput> & { status?: Reminder['status'] },
+  ) => Promise<boolean>
   onSnoozeReminder?: (id: string, minutes: number) => Promise<boolean>
   onCancelReminder?: (id: string) => Promise<boolean>
+  onDeleteReminder?: (id: string) => Promise<boolean>
 }
 
 const CHANNEL_LABEL: Record<ReminderChannel, string> = {
@@ -100,12 +105,15 @@ export function RemindersCard({
   onUpdateTask,
   onUpdateEvent,
   onCreateReminder,
+  onUpdateReminder,
   onSnoozeReminder,
   onCancelReminder,
+  onDeleteReminder,
 }: RemindersCardProps) {
   const router = useRouter()
   const [pendingId, setPendingId] = useState<string | null>(null)
   const [composerOpen, setComposerOpen] = useState(false)
+  const [editingReminder, setEditingReminder] = useState<Reminder | null>(null)
   const today = todayISODate()
   const horizon = addDaysISO(today, 7)
 
@@ -152,12 +160,20 @@ export function RemindersCard({
       }))
 
     const scheduledItems: ReminderItem[] = scheduled
-      .filter((reminder) => reminder.status === 'scheduled' && toISODate(new Date(reminder.remindAt)) <= horizon)
+      .filter(
+        (reminder) =>
+          reminder.status === 'failed' ||
+          (reminder.status === 'scheduled' &&
+            toISODate(new Date(reminder.remindAt)) <= horizon),
+      )
       .map((reminder) => ({
         kind: 'reminder' as const,
         id: `reminder:${reminder.id}`,
         title: reminder.title,
-        whenLabel: `${reminderWhenLabel(reminder.remindAt, today)} · ${CHANNEL_LABEL[reminder.channel]}`,
+        whenLabel:
+          reminder.status === 'failed'
+            ? `Failed · ${CHANNEL_LABEL[reminder.channel]}`
+            : `${reminderWhenLabel(reminder.remindAt, today)} · ${CHANNEL_LABEL[reminder.channel]}`,
         sortKey: reminder.remindAt,
         reminder,
       }))
@@ -197,6 +213,16 @@ export function RemindersCard({
     setPendingId(null)
   }
 
+  const removeReminder = async (reminder: Reminder) => {
+    if (!onDeleteReminder) return
+    setPendingId(`reminder:${reminder.id}`)
+    const ok = await onDeleteReminder(reminder.id)
+    if (ok && editingReminder?.id === reminder.id) {
+      setEditingReminder(null)
+    }
+    setPendingId(null)
+  }
+
   const navigate = (item: ReminderItem) => {
     if (item.kind === 'reminder') {
       if (item.reminder.taskId) router.push('/dashboard/tasks')
@@ -218,7 +244,10 @@ export function RemindersCard({
         {onCreateReminder ? (
           <button
             type="button"
-            onClick={() => setComposerOpen((open) => !open)}
+            onClick={() => {
+              setEditingReminder(null)
+              setComposerOpen((open) => !open)
+            }}
             aria-expanded={composerOpen}
             aria-controls="reminder-composer"
             className="zf-tap relative inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[var(--zf-accent)] transition-colors hover:bg-[var(--zf-accent-soft)]"
@@ -234,6 +263,23 @@ export function RemindersCard({
           onSubmit={async (input) => {
             const ok = await onCreateReminder(input)
             if (ok) setComposerOpen(false)
+            return ok
+          }}
+        />
+      ) : null}
+
+      {editingReminder && onUpdateReminder ? (
+        <ReminderComposer
+          key={editingReminder.id}
+          initial={editingReminder}
+          submitLabel={editingReminder.status === 'failed' ? 'Reschedule' : 'Save'}
+          onCancel={() => setEditingReminder(null)}
+          onSubmit={async (input) => {
+            const ok = await onUpdateReminder(editingReminder.id, {
+              ...input,
+              status: 'scheduled',
+            })
+            if (ok) setEditingReminder(null)
             return ok
           }}
         />
@@ -274,7 +320,9 @@ export function RemindersCard({
                       ? 'bg-[var(--zf-accent)]'
                       : item.kind === 'event'
                         ? 'bg-[#7EDCD6]'
-                        : 'bg-amber-400'
+                        : item.reminder.status === 'failed'
+                          ? 'bg-rose-500'
+                          : 'bg-amber-400'
                   }`}
                   aria-hidden="true"
                 />
@@ -282,9 +330,26 @@ export function RemindersCard({
                   <p className="truncate text-sm font-medium text-slate-700 dark:text-[var(--zf-text)]">
                     {item.title}
                   </p>
-                  <p className="mt-0.5 text-xs font-medium text-slate-500 dark:text-[var(--zf-text-muted)]">
-                    {item.whenLabel}
+                  <p
+                    className={`mt-0.5 flex items-center gap-1 text-xs font-medium ${
+                      item.kind === 'reminder' && item.reminder.status === 'failed'
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : 'text-slate-500 dark:text-[var(--zf-text-muted)]'
+                    }`}
+                  >
+                    {item.kind === 'reminder' && item.reminder.status === 'failed' ? (
+                      <AlertCircle size={12} className="flex-shrink-0" aria-hidden="true" />
+                    ) : null}
+                    <span className="truncate">{item.whenLabel}</span>
                   </p>
+                  {item.kind === 'reminder' && item.reminder.status === 'failed' && item.reminder.lastError ? (
+                    <p
+                      title={item.reminder.lastError}
+                      className="mt-0.5 truncate text-[11px] text-rose-500 dark:text-rose-400/90"
+                    >
+                      {item.reminder.lastError}
+                    </p>
+                  ) : null}
                 </div>
               </button>
 
@@ -309,7 +374,21 @@ export function RemindersCard({
                 >
                   <Clock3 size={14} />
                 </button>
-                {item.kind === 'reminder' && onCancelReminder ? (
+                {item.kind === 'reminder' && onUpdateReminder ? (
+                  <button
+                    type="button"
+                    disabled={pendingId === item.id}
+                    onClick={() => {
+                      setComposerOpen(false)
+                      setEditingReminder(item.reminder)
+                    }}
+                    aria-label={`Edit reminder ${item.title}`}
+                    className="zf-tap relative rounded-lg p-1.5 text-slate-500 transition-colors hover:bg-slate-50 hover:text-slate-700 disabled:pointer-events-none disabled:opacity-60 dark:text-[var(--zf-text-muted)] dark:hover:bg-[var(--zf-hover-fill)] dark:hover:text-[var(--zf-text)]"
+                  >
+                    <Pencil size={14} />
+                  </button>
+                ) : null}
+                {item.kind === 'reminder' && item.reminder.status !== 'failed' && onCancelReminder ? (
                   <button
                     type="button"
                     disabled={pendingId === item.id}
@@ -318,6 +397,17 @@ export function RemindersCard({
                     className="zf-tap relative rounded-lg p-1.5 text-slate-500 transition-colors hover:bg-rose-50 hover:text-rose-600 disabled:pointer-events-none disabled:opacity-60 dark:text-[var(--zf-text-muted)] dark:hover:bg-rose-950/40"
                   >
                     <X size={14} />
+                  </button>
+                ) : null}
+                {item.kind === 'reminder' && onDeleteReminder ? (
+                  <button
+                    type="button"
+                    disabled={pendingId === item.id}
+                    onClick={() => removeReminder(item.reminder)}
+                    aria-label={`Delete reminder ${item.title}`}
+                    className="zf-tap relative rounded-lg p-1.5 text-slate-500 transition-colors hover:bg-rose-50 hover:text-rose-600 disabled:pointer-events-none disabled:opacity-60 dark:text-[var(--zf-text-muted)] dark:hover:bg-rose-950/40"
+                  >
+                    <Trash2 size={14} />
                   </button>
                 ) : null}
               </div>
@@ -343,10 +433,28 @@ function defaultRemindAt(): string {
   return toISODateTimeLocal(date)
 }
 
-function ReminderComposer({ onSubmit }: { onSubmit: (input: ReminderInput) => Promise<boolean> }) {
-  const [title, setTitle] = useState('')
-  const [remindAt, setRemindAt] = useState(defaultRemindAt)
-  const [channel, setChannel] = useState<ReminderChannel>('in_app')
+function ReminderComposer({
+  initial,
+  submitLabel = 'Schedule',
+  onCancel,
+  onSubmit,
+}: {
+  initial?: Reminder
+  submitLabel?: string
+  onCancel?: () => void
+  onSubmit: (input: ReminderInput) => Promise<boolean>
+}) {
+  const [title, setTitle] = useState(initial?.title ?? '')
+  const [remindAt, setRemindAt] = useState(() => {
+    if (initial?.remindAt) {
+      const parsed = new Date(initial.remindAt)
+      if (!Number.isNaN(parsed.getTime()) && parsed.getTime() > Date.now()) {
+        return toISODateTimeLocal(parsed)
+      }
+    }
+    return defaultRemindAt()
+  })
+  const [channel, setChannel] = useState<ReminderChannel>(initial?.channel ?? 'in_app')
   const [saving, setSaving] = useState(false)
 
   const submit = async (event: React.FormEvent<HTMLFormElement>) => {
@@ -436,8 +544,17 @@ function ReminderComposer({ onSubmit }: { onSubmit: (input: ReminderInput) => Pr
           disabled={saving}
           className="h-9 rounded-xl bg-[var(--zf-accent)] px-4 text-xs font-semibold text-white transition-colors hover:bg-[var(--zf-accent-hover)] disabled:pointer-events-none disabled:opacity-60"
         >
-          {saving ? 'Scheduling…' : 'Schedule'}
+          {saving ? 'Saving…' : submitLabel}
         </button>
+        {onCancel ? (
+          <button
+            type="button"
+            onClick={onCancel}
+            className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-600 transition-colors hover:bg-slate-50 dark:border-[var(--zf-border)] dark:bg-[var(--zf-surface)] dark:text-slate-200"
+          >
+            Cancel
+          </button>
+        ) : null}
       </div>
     </form>
   )

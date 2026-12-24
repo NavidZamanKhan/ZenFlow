@@ -4,10 +4,9 @@ import { useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, BellRing, PiggyBank, Save, WalletCards, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { normalizeThresholds, THRESHOLD_MAX, THRESHOLD_MIN, useBudget } from '@/hooks/use-budget'
-import { useExpenses } from '@/hooks/use-expenses'
-import { todayISODate } from '@/lib/dates'
+import { useAnalyticsSummary } from '@/hooks/use-analytics-summary'
 import { EXPENSE_CATEGORY_META } from '@/lib/expense-meta'
-import { spendingByCategory, sumAmounts } from '@/lib/expense-stats'
+import { monthDateRange, summarizeCategorySpending } from '@/lib/insights-from-summary'
 import { useCurrency } from '@/lib/currency-context'
 import { EXPENSE_CATEGORIES, type ExpenseCategory } from '@/types/expense'
 import { DEFAULT_BUDGET_THRESHOLDS } from '@/types/budget'
@@ -62,29 +61,22 @@ export function BudgetPage() {
     setWarningThresholds,
     recordThresholdAlerts,
   } = useBudget()
+  const currentMonthRange = useMemo(() => monthDateRange(), [])
+  const month = currentMonthRange.start.slice(0, 7)
   const {
-    expenses,
-    loading: expensesLoading,
-    error: expensesError,
-    reload: reloadExpenses,
-  } = useExpenses()
-  const month = todayISODate().slice(0, 7)
+    summary,
+    loading: summaryLoading,
+    error: summaryError,
+    reload: reloadSummary,
+  } = useAnalyticsSummary(currentMonthRange)
 
-  const currentMonthExpenses = useMemo(
-    () => expenses.filter((expense) => expense.date.startsWith(month)),
-    [expenses, month],
-  )
-  const categorySpending = useMemo(
-    () => spendingByCategory(currentMonthExpenses, convert),
-    [currentMonthExpenses, convert],
-  )
-  const totalSpent = useMemo(
-    () => sumAmounts(currentMonthExpenses, convert),
-    [currentMonthExpenses, convert],
+  const { byCategory: categorySpending, total: totalSpent } = useMemo(
+    () => summarizeCategorySpending(summary, convert),
+    [summary, convert],
   )
 
   useEffect(() => {
-    if (!hasBudget || budgetLoading || expensesLoading) return
+    if (!hasBudget || budgetLoading || summaryLoading || !summary) return
 
     const candidates = EXPENSE_CATEGORIES.flatMap((category) => {
       const limit = displayCategoryBudgets[category]
@@ -109,15 +101,16 @@ export function BudgetPage() {
     displayCategoryBudgets,
     budgetLoading,
     categorySpending,
-    expensesLoading,
+    summary,
+    summaryLoading,
     hasBudget,
     month,
     recordThresholdAlerts,
   ])
 
-  if (budgetLoading || expensesLoading) return <BudgetLoading />
+  if (budgetLoading || summaryLoading) return <BudgetLoading />
 
-  const loadError = budgetError || expensesError
+  const loadError = budgetError || summaryError
   if (loadError) {
     return (
       <div className="max-w-5xl px-4 py-8 sm:px-8">
@@ -126,7 +119,7 @@ export function BudgetPage() {
           description={loadError}
           onRetry={() => {
             if (budgetError) reloadBudget()
-            if (expensesError) reloadExpenses()
+            if (summaryError) reloadSummary()
           }}
         />
       </div>

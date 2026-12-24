@@ -192,6 +192,39 @@ export async function fetchExchangeRates(forceRefresh = false): Promise<Exchange
 }
 
 /**
+ * Returns true when an exchange rate is a finite, strictly positive number.
+ */
+export function isValidExchangeRate(rate: unknown): rate is number {
+  return typeof rate === 'number' && Number.isFinite(rate) && rate > 0
+}
+
+/**
+ * Safely converts an amount between currencies without silently falling back to 1
+ * when either exchange rate is missing, zero, negative, or non-finite.
+ * Returns null if conversion cannot be performed safely.
+ */
+export function tryConvertAmount(
+  amount: number,
+  toCurrency: CurrencyCode,
+  rates: Partial<Record<CurrencyCode, number>> | null | undefined,
+  fromCurrency: CurrencyCode,
+): number | null {
+  if (typeof amount !== 'number' || !Number.isFinite(amount)) return null
+  if (fromCurrency === toCurrency) return amount
+  if (!rates) return null
+
+  const fromRate = rates[fromCurrency]
+  const toRate = rates[toCurrency]
+  if (!isValidExchangeRate(fromRate) || !isValidExchangeRate(toRate)) {
+    return null
+  }
+
+  if (amount === 0) return 0
+  const converted = (amount / fromRate) * toRate
+  return Number.isFinite(converted) ? converted : null
+}
+
+/**
  * Converts an amount from one currency to another using exchange rates.
  */
 export function convertAmount(

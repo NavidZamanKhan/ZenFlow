@@ -202,12 +202,18 @@ def _render_link_email(
     footnote: str,
 ) -> str:
     """HTML template for call-to-action emails (e.g. password recovery links)."""
+    safe_title = html.escape(title, quote=True)
+    safe_name = html.escape(full_name, quote=True)
+    safe_description = html.escape(description, quote=True)
+    safe_button_label = html.escape(button_label, quote=True)
+    safe_url = html.escape(url, quote=True)
+    safe_footnote = html.escape(footnote, quote=True)
     return f"""<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>{title}</title>
+  <title>{safe_title}</title>
 </head>
 <body style="margin: 0; padding: 24px 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased;">
   <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" align="center" style="max-width: 480px; margin: 0 auto;">
@@ -217,15 +223,15 @@ def _render_link_email(
           <div style="margin-bottom: 22px;">
             <span style="font-size: 22px; font-weight: 800; letter-spacing: -0.4px; color: #ffffff;">ZenFlow</span>
           </div>
-          <p style="margin: 0 0 12px 0; font-size: 16px; font-weight: 600; line-height: 1.5; color: #ffffff;">Hi {full_name},</p>
-          <p style="margin: 0 0 22px 0; font-size: 14px; line-height: 1.6; color: #e2e8f0;">{description}</p>
+          <p style="margin: 0 0 12px 0; font-size: 16px; font-weight: 600; line-height: 1.5; color: #ffffff;">Hi {safe_name},</p>
+          <p style="margin: 0 0 22px 0; font-size: 14px; line-height: 1.6; color: #e2e8f0;">{safe_description}</p>
           <div style="margin: 22px 0; text-align: center;">
-            <a href="{url}" style="display: inline-block; padding: 12px 22px; background-color: #3b82f6; color: #ffffff; font-weight: 700; font-size: 14px; text-decoration: none; border-radius: 10px;">{button_label}</a>
+            <a href="{safe_url}" style="display: inline-block; padding: 12px 22px; background-color: #3b82f6; color: #ffffff; font-weight: 700; font-size: 14px; text-decoration: none; border-radius: 10px;">{safe_button_label}</a>
           </div>
           <p style="margin: 0 0 8px 0; font-size: 12px; line-height: 1.5; color: #94a3b8; word-break: break-all;">
-            Or paste this link into your browser:<br><a href="{url}" style="color: #38bdf8;">{url}</a>
+            Or paste this link into your browser:<br><a href="{safe_url}" style="color: #38bdf8;">{safe_url}</a>
           </p>
-          <p style="margin: 16px 0 0 0; font-size: 13px; line-height: 1.5; color: #cbd5e1;">{footnote}</p>
+          <p style="margin: 16px 0 0 0; font-size: 13px; line-height: 1.5; color: #cbd5e1;">{safe_footnote}</p>
           <hr style="border: none; border-top: 1px solid #334155; margin: 26px 0 16px 0;">
           <p style="margin: 0; font-size: 12px; color: #94a3b8; line-height: 1.5;">ZenFlow &middot; Bring clarity to your day</p>
         </div>
@@ -237,11 +243,11 @@ def _render_link_email(
 
 
 def _render_reminder_email(full_name: str, title: str, message: str, due_label: str) -> str:
-    safe_name = html.escape(full_name)
-    safe_title = html.escape(title)
-    safe_due_label = html.escape(due_label)
+    safe_name = html.escape(full_name, quote=True)
+    safe_title = html.escape(title, quote=True)
+    safe_due_label = html.escape(due_label, quote=True)
     if message:
-        escaped_message = html.escape(message)
+        escaped_message = html.escape(message, quote=True)
         formatted_message = escaped_message.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "<br>")
         message_html = (
             f'<p style="margin: 0 0 22px 0; font-size: 14px; line-height: 1.6; color: #e2e8f0; white-space: pre-wrap; word-break: break-word;">{formatted_message}</p>'
@@ -290,20 +296,26 @@ def _render_otp_email(
     code_bg = "rgba(239, 68, 68, 0.15)" if is_danger else "rgba(59, 130, 246, 0.15)"
     code_border = "#ef4444" if is_danger else "#3b82f6"
 
+    safe_title = html.escape(title, quote=True)
+    safe_name = html.escape(full_name, quote=True)
+    safe_otp = html.escape(otp, quote=True)
+    safe_description = html.escape(description, quote=True)
+
     warning_html = ""
     if warning:
+        safe_warning = html.escape(warning, quote=True)
         warning_html = f"""
         <p style="margin: 16px 0 0 0; font-size: 13px; line-height: 1.5; color: #fca5a5; font-weight: 600;">
-          ⚠️ <strong>Warning:</strong> {warning}
+          ⚠️ <strong>Warning:</strong> {safe_warning}
         </p>
         """
 
-    html = f"""<!DOCTYPE html>
+    html_body = f"""<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>{title}</title>
+  <title>{safe_title}</title>
 </head>
 <body style="margin: 0; padding: 24px 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased;">
   <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" align="center" style="max-width: 480px; margin: 0 auto;">
@@ -319,16 +331,16 @@ def _render_otp_email(
 
           <!-- Greeting & Description -->
           <p style="margin: 0 0 12px 0; font-size: 16px; font-weight: 600; line-height: 1.5; color: #ffffff;">
-            Hi {full_name},
+            Hi {safe_name},
           </p>
           <p style="margin: 0 0 22px 0; font-size: 14px; line-height: 1.6; color: #e2e8f0;">
-            {description}
+            {safe_description}
           </p>
 
           <!-- High-Contrast OTP Box -->
           <div style="margin: 22px 0; padding: 18px 20px; background-color: #020617; background-image: radial-gradient(circle, {code_bg} 0%, transparent 80%); border: 1.5px solid {code_border}; border-radius: 12px; text-align: center;">
             <div style="font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 34px; font-weight: 800; letter-spacing: 8px; color: {code_color}; user-select: all; -webkit-user-select: all;">
-              {otp}
+              {safe_otp}
             </div>
           </div>
 
@@ -356,7 +368,7 @@ def _render_otp_email(
         plain += f"\nWarning: {warning}\n"
     plain += "\nZenFlow Team"
 
-    return html, plain
+    return html_body, plain
 
 
 class ResendEmailService(BaseEmailService):

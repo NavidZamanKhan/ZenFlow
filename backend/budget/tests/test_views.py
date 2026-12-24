@@ -91,6 +91,36 @@ class BudgetDetailViewTests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("categoryBudgets", response.data)
 
+    def test_put_validation_warning_thresholds_rejects_zero_and_above_max(self):
+        """Test PUT rejects warningThresholds outside the 1..200 range."""
+        zero_res = self.client.put(
+            "/api/budget/",
+            data={"warningThresholds": [0, 75]},
+            format="json",
+        )
+        self.assertEqual(zero_res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("warningThresholds", zero_res.data)
+
+        high_res = self.client.put(
+            "/api/budget/",
+            data={"warningThresholds": [50, 201]},
+            format="json",
+        )
+        self.assertEqual(high_res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("warningThresholds", high_res.data)
+
+    def test_put_saves_custom_warning_thresholds(self):
+        """Test PUT persists valid custom warningThresholds per user."""
+        response = self.client.put(
+            "/api/budget/",
+            data={"warningThresholds": [40, 65, 95]},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["warningThresholds"], [40, 65, 95])
+        budget = Budget.objects.get(user=self.user_a)
+        self.assertEqual(budget.warning_thresholds, [40, 65, 95])
+
     def test_put_ignores_read_only_alerted_thresholds(self):
         """Test PUT ignores alertedThresholds payload and leaves stored value untouched."""
         budget = Budget.objects.create(

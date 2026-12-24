@@ -11,13 +11,8 @@ import {
 import { useRouter } from 'next/navigation'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
-  ArrowRight,
-  Calendar,
-  CheckSquare2,
   CornerDownLeft,
-  LayoutDashboard,
   Search,
-  Wallet,
   X,
 } from 'lucide-react'
 import { useTasks } from '@/hooks/use-tasks'
@@ -50,7 +45,6 @@ export function SpotlightModal() {
   const router = useRouter()
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
-  const [debouncedQuery, setDebouncedQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
@@ -67,6 +61,8 @@ export function SpotlightModal() {
       // Cmd+K or Ctrl+K
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
+        setQuery('')
+        setActiveIndex(0)
         setOpen((prev) => !prev)
         return
       }
@@ -83,11 +79,15 @@ export function SpotlightModal() {
         if (isEditable) return
 
         event.preventDefault()
+        setQuery('')
+        setActiveIndex(0)
         setOpen(true)
       }
     }
 
     const handleCustomOpen = () => {
+      setQuery('')
+      setActiveIndex(0)
       setOpen(true)
     }
 
@@ -99,27 +99,18 @@ export function SpotlightModal() {
     }
   }, [])
 
-  // Auto-focus and reset on open
+  // Auto-focus input when opened
   useEffect(() => {
-    if (open) {
-      setQuery('')
-      setDebouncedQuery('')
-      setActiveIndex(0)
-      requestAnimationFrame(() => {
-        inputRef.current?.focus()
-      })
-    }
+    if (!open) return
+    const frameId = requestAnimationFrame(() => {
+      inputRef.current?.focus()
+    })
+    return () => cancelAnimationFrame(frameId)
   }, [open])
-
-  // Sync query instantly
-  useEffect(() => {
-    setDebouncedQuery(query)
-    setActiveIndex(0)
-  }, [query])
 
   // Compute results
   const results = useMemo(() => {
-    if (!debouncedQuery.trim()) {
+    if (!query.trim()) {
       // Default: show quick destinations
       return SEARCH_DESTINATIONS.map(
         (dest): SearchResult => ({
@@ -132,8 +123,8 @@ export function SpotlightModal() {
         }),
       )
     }
-    return searchZenFlow(debouncedQuery, { tasks, expenses, events }, 6)
-  }, [debouncedQuery, tasks, expenses, events])
+    return searchZenFlow(query, { tasks, expenses, events }, 6)
+  }, [query, tasks, expenses, events])
 
   const grouped = useMemo(() => groupSearchResults(results), [results])
   const flatResults = results
@@ -157,7 +148,7 @@ export function SpotlightModal() {
     (result: SearchResult) => {
       setOpen(false)
       setQuery('')
-      setDebouncedQuery('')
+      setActiveIndex(0)
       router.push(result.href)
     },
     [router],
@@ -230,7 +221,10 @@ export function SpotlightModal() {
                 ref={inputRef}
                 type="text"
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={(e) => {
+                  setQuery(e.target.value)
+                  setActiveIndex(0)
+                }}
                 onKeyDown={onKeyDown}
                 placeholder="Search tasks, expenses, calendar, or pages..."
                 className="w-full bg-transparent pl-3 pr-8 text-sm font-medium text-slate-800 placeholder:text-slate-400 focus:outline-none dark:text-[var(--zf-text)] dark:placeholder:text-[var(--zf-text-muted)] sm:text-base"
@@ -240,6 +234,7 @@ export function SpotlightModal() {
                   type="button"
                   onClick={() => {
                     setQuery('')
+                    setActiveIndex(0)
                     inputRef.current?.focus()
                   }}
                   className="rounded-lg p-1 text-slate-400 hover:text-slate-600 dark:text-[var(--zf-text-muted)] dark:hover:text-[var(--zf-text)]"

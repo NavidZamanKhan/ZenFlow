@@ -20,7 +20,7 @@ class BudgetSerializer(serializers.ModelSerializer):
         required=False,
     )
     warningThresholds = serializers.ListField(
-        child=serializers.IntegerField(min_value=0, max_value=200),
+        child=serializers.IntegerField(min_value=1, max_value=200),
         source='warning_thresholds',
         required=False,
     )
@@ -30,6 +30,7 @@ class BudgetSerializer(serializers.ModelSerializer):
     )
     currency = serializers.CharField(
         default='BDT',
+        max_length=10,
         required=False,
     )
     createdAt = serializers.DateTimeField(

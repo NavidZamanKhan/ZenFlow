@@ -3,13 +3,12 @@
 import { useMemo } from 'react'
 import Link from 'next/link'
 import { CreditCard } from 'lucide-react'
-import { todayISODate } from '@/lib/dates'
 import { EXPENSE_CATEGORY_META } from '@/lib/expense-meta'
-import { spendingByCategory, sumAmounts } from '@/lib/expense-stats'
+import { summarizeCategorySpending } from '@/lib/insights-from-summary'
 import { useCurrency } from '@/lib/currency-context'
 import { Skeleton } from '@/components/ui/skeleton'
+import type { AnalyticsSummary } from '@/types/analytics'
 import type { Budget } from '@/types/budget'
-import type { Expense } from '@/types/expense'
 
 const FALLBACK_SEGMENT_COLORS = [
   'bg-[var(--zf-accent)]',
@@ -20,25 +19,19 @@ const FALLBACK_SEGMENT_COLORS = [
 ]
 
 type ExpensesCardProps = {
-  expenses: Expense[]
+  summary: AnalyticsSummary | null
   budget: Budget
   hasBudget: boolean
   loading: boolean
 }
 
 export function ExpensesCard({
-  expenses,
+  summary,
   budget,
   hasBudget,
   loading,
 }: ExpensesCardProps) {
   const { format, currency, convert } = useCurrency()
-  const month = todayISODate().slice(0, 7)
-
-  const monthExpenses = useMemo(
-    () => expenses.filter((expense) => expense.date.startsWith(month)),
-    [expenses, month],
-  )
 
   const budgetCurrency = budget.currency || 'BDT'
   const monthlyTotalInDisplayCurrency = useMemo(() => {
@@ -47,23 +40,22 @@ export function ExpensesCard({
     return convert(budget.monthlyTotal, budgetCurrency)
   }, [budget.monthlyTotal, budgetCurrency, currency, convert])
 
-  const spent = useMemo(
-    () => sumAmounts(monthExpenses, convert),
-    [monthExpenses, convert],
+  const { byCategory, total: spent } = useMemo(
+    () => summarizeCategorySpending(summary, convert),
+    [summary, convert],
   )
   const remaining = monthlyTotalInDisplayCurrency - spent
   const showBudget = hasBudget && monthlyTotalInDisplayCurrency > 0
 
   const segments = useMemo(() => {
-    const totals = spendingByCategory(monthExpenses, convert)
-    const entries = Object.entries(totals)
-      .filter(([, amount]) => amount > 0)
-      .sort((a, b) => b[1] - a[1])
+    const entries = Object.entries(byCategory)
+      .filter(([, amount]) => (amount ?? 0) > 0)
+      .sort((a, b) => (b[1] ?? 0) - (a[1] ?? 0))
       .slice(0, 4)
 
     if (entries.length === 0 || spent <= 0) return []
 
-    return entries.map(([category, amount], index) => ({
+    return entries.map(([category, amount = 0], index) => ({
       name: category,
       amount,
       percentage: (amount / spent) * 100,
@@ -77,7 +69,7 @@ export function ExpensesCard({
               .color
           : undefined,
     }))
-  }, [monthExpenses, spent])
+  }, [byCategory, spent])
 
   return (
     <div className="rounded-3xl border border-slate-100/80 bg-white p-6 shadow-sm transition-[transform,box-shadow] duration-200 ease-out hover:shadow-md motion-safe:hover:-translate-y-0.5 dark:border-[var(--zf-border)] dark:bg-[var(--zf-surface)] dark:shadow-black/20 dark:hover:shadow-black/30">

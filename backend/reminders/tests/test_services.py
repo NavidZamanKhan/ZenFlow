@@ -4,6 +4,7 @@ from unittest.mock import ANY, MagicMock, patch
 from zoneinfo import ZoneInfo
 
 from django.contrib.auth import get_user_model
+from django.core import mail
 from django.core.management import call_command
 from django.test import TestCase, override_settings
 from django.utils import timezone
@@ -198,6 +199,110 @@ class DispatchDueRemindersTests(TestCase):
         call_command("fire_due_reminders", stdout=out)
         self.assertIn("Dispatched 1 reminder(s)", out.getvalue())
         self.assertEqual(ReminderNotification.objects.count(), 1)
+
+    def test_fire_due_reminders_cli_is_idempotent_and_respects_batch_size(self):
+        oldest = self._reminder("Oldest CLI", minutes=-15)
+        newer = self._reminder("Newer CLI", minutes=-2)
+        future = self._reminder("Future CLI", minutes=+30)
+
+        out1 = StringIO()
+        call_command("fire_due_reminders", "--batch-size", "1", stdout=out1)
+        self.assertIn("Dispatched 1 reminder(s)", out1.getvalue())
+        oldest.refresh_from_db()
+        newer.refresh_from_db()
+        future.refresh_from_db()
+        self.assertEqual(oldest.status, Reminder.Status.SENT)
+        self.assertEqual(newer.status, Reminder.Status.SCHEDULED)
+        self.assertEqual(future.status, Reminder.Status.SCHEDULED)
+        self.assertEqual(ReminderNotification.objects.count(), 1)
+
+        out2 = StringIO()
+        call_command("fire_due_reminders", "--batch-size", "10", stdout=out2)
+        self.assertIn("Dispatched 1 reminder(s)", out2.getvalue())
+        newer.refresh_from_db()
+        future.refresh_from_db()
+        self.assertEqual(newer.status, Reminder.Status.SENT)
+        self.assertEqual(future.status, Reminder.Status.SCHEDULED)
+        self.assertEqual(ReminderNotification.objects.count(), 2)
+
+        # Re-running the CLI produces zero dispatches and zero duplicate notifications.
+        out3 = StringIO()
+        call_command("fire_due_reminders", stdout=out3)
+        self.assertIn(
+            "Dispatched 0 reminder(s) (0 notification(s), 0 email(s), 0 failed).",
+            out3.getvalue(),
+        )
+        self.assertEqual(ReminderNotification.objects.count(), 2)
+
+    @override_settings(
+        EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+        BREVO_API_KEY="",
+        RESEND_API_KEY="",
+    )
+    def test_fire_due_reminders_headless_multi_user_with_locmem_email_without_http(self):
+        """Headless CLI dispatches due reminders across all users without any HTTP view/session."""
+        other_user = User.objects.create_user(
+            email="headless-other@example.com", password="Password123!", full_name="Other User"
+        )
+        due_both = self._reminder(
+            "Morning standup", minutes=-3, channel=Reminder.Channel.BOTH, message="Join room A"
+        )
+        due_email = Reminder.objects.create(
+            user=other_user,
+            title="Pay invoice",
+            message="Due today",
+            remind_at=self.now - timedelta(minutes=1),
+            channel=Reminder.Channel.EMAIL,
+        )
+        future_other = Reminder.objects.create(
+            user=other_user,
+            title="Future alert",
+            remind_at=self.now + timedelta(hours=2),
+            channel=Reminder.Channel.IN_APP,
+        )
+
+        with patch(
+            "reminders.views.ReminderNotificationViewSet.list",
+            side_effect=AssertionError("HTTP notification view must not be called in headless mode"),
+        ):
+            out1 = StringIO()
+            call_command("fire_due_reminders", stdout=out1)
+            out2 = StringIO()
+            call_command("fire_due_reminders", stdout=out2)
+
+        self.assertIn(
+            "Dispatched 2 reminder(s) (1 notification(s), 2 email(s), 0 failed).",
+            out1.getvalue(),
+        )
+        self.assertIn(
+            "Dispatched 0 reminder(s) (0 notification(s), 0 email(s), 0 failed).",
+            out2.getvalue(),
+        )
+
+        due_both.refresh_from_db()
+        due_email.refresh_from_db()
+        future_other.refresh_from_db()
+        self.assertEqual(due_both.status, Reminder.Status.SENT)
+        self.assertIsNotNone(due_both.sent_at)
+        self.assertIsNotNone(due_both.notification_sent_at)
+        self.assertIsNotNone(due_both.email_sent_at)
+        self.assertEqual(due_email.status, Reminder.Status.SENT)
+        self.assertIsNotNone(due_email.email_sent_at)
+        self.assertIsNone(due_email.notification_sent_at)
+        self.assertEqual(future_other.status, Reminder.Status.SCHEDULED)
+
+        self.assertEqual(ReminderNotification.objects.count(), 1)
+        self.assertEqual(ReminderNotification.objects.get().reminder_id, due_both.id)
+
+        self.assertEqual(len(mail.outbox), 2)
+        recipients_and_subjects = {(m.to[0], m.subject) for m in mail.outbox}
+        self.assertEqual(
+            recipients_and_subjects,
+            {
+                ("dispatch@example.com", "ZenFlow reminder: Morning standup"),
+                ("headless-other@example.com", "ZenFlow reminder: Pay invoice"),
+            },
+        )
 
     def test_celery_task_runs_dispatcher(self):
         self._reminder("Via celery", minutes=-1)
@@ -441,6 +546,58 @@ class EmailRetryTests(TestCase):
         self.assertEqual(email_retry_delay(3), timedelta(minutes=15))
         self.assertEqual(email_retry_delay(4), timedelta(minutes=60))
         self.assertEqual(email_retry_delay(99), timedelta(minutes=60))
+
+    @override_settings(REMINDER_EMAIL_MAX_ATTEMPTS=5)
+    def test_backoff_transitions_across_default_five_attempts_until_failed(self, mock_factory):
+        """Verify end-to-end 1/5/15/60 min backoff scheduling and terminal failed transition."""
+        service = mock_factory.return_value
+        service.send_reminder_email.side_effect = RuntimeError("smtp timeout")
+        reminder = self._reminder(channel=Reminder.Channel.EMAIL, title="Backoff chain")
+
+        expected_delays = [
+            timedelta(minutes=1),
+            timedelta(minutes=5),
+            timedelta(minutes=15),
+            timedelta(minutes=60),
+        ]
+        tick_now = self.t0
+
+        for attempt, expected_delay in enumerate(expected_delays, start=1):
+            before = timezone.now()
+            with self.assertLogs("reminders.services", level="ERROR"):
+                result = dispatch_due_reminders(now=tick_now)
+            after = timezone.now()
+            reminder.refresh_from_db()
+
+            self.assertEqual(result.dispatched, 1)
+            self.assertEqual(result.emails_failed, 1)
+            self.assertEqual(result.emails_exhausted, 0)
+            self.assertEqual(reminder.status, Reminder.Status.SCHEDULED)
+            self.assertEqual(reminder.email_attempts, attempt)
+            self.assertIsNotNone(reminder.next_attempt_at)
+            self.assertGreaterEqual(reminder.next_attempt_at, before + expected_delay)
+            self.assertLessEqual(reminder.next_attempt_at, after + expected_delay)
+            self.assertIn(f"attempt {attempt}/5", reminder.last_error)
+
+            # Ticks before next_attempt_at must not re-attempt delivery.
+            early = dispatch_due_reminders(now=reminder.next_attempt_at - timedelta(seconds=1))
+            self.assertEqual(early.dispatched, 0)
+            tick_now = reminder.next_attempt_at
+
+        # Final (5th) attempt exhausts the retry budget and transitions to FAILED.
+        with self.assertLogs("reminders.services", level="ERROR"):
+            final_result = dispatch_due_reminders(now=tick_now)
+        reminder.refresh_from_db()
+
+        self.assertEqual(final_result.dispatched, 1)
+        self.assertEqual(final_result.emails_failed, 0)
+        self.assertEqual(final_result.emails_exhausted, 1)
+        self.assertEqual(reminder.status, Reminder.Status.FAILED)
+        self.assertEqual(reminder.email_attempts, 5)
+        self.assertIsNone(reminder.next_attempt_at)
+        self.assertIsNone(reminder.sent_at)
+        self.assertIn("attempt 5/5", reminder.last_error)
+        self.assertEqual(service.send_reminder_email.call_count, 5)
 
     def test_delivery_result_ignored_if_user_rescheduled_mid_flight(self, mock_factory):
         """Conditional UPDATE: a reminder re-armed while its email was in flight keeps the new schedule."""

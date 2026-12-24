@@ -352,6 +352,8 @@ class SetPasswordView(APIView):
     """
     POST /api/auth/password/set/
     Set password for an account that currently has no usable password.
+    Every other session is revoked; this browser receives fresh session cookies
+    and stays logged in.
     """
 
     permission_classes = [IsAuthenticated]
@@ -362,7 +364,7 @@ class SetPasswordView(APIView):
 
         service = AuthService()
         try:
-            user = service.set_password(
+            result = service.set_password(
                 user=request.user,
                 new_password=serializer.validated_data["new_password"],
             )
@@ -372,12 +374,13 @@ class SetPasswordView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        return Response(
+        return _session_response(
+            request,
             {
                 "message": "Password set successfully.",
-                "user": UserSerializer(user).data,
+                "user": UserSerializer(result["user"], context={"request": request}).data,
+                "tokens": result["tokens"],
             },
-            status=status.HTTP_200_OK,
         )
 
 

@@ -1,22 +1,24 @@
-name: Backend tests
+name: CI
 
 on:
   push:
     branches: [dev, main, master, develop]
     paths:
       - "backend/**"
+      - "frontend/**"
       - ".github/workflows/backend-tests.yml"
 
   pull_request:
     branches: [dev, main, master, develop]
     paths:
       - "backend/**"
+      - "frontend/**"
       - ".github/workflows/backend-tests.yml"
 
   workflow_dispatch:
 
 concurrency:
-  group: backend-tests-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -82,6 +84,39 @@ jobs:
 
       - name: Run test suite
         run: python manage.py test --noinput --verbosity 2
+
+  frontend:
+    name: Frontend checks (Node 24)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run unit and integration tests
+        run: npm test
+
+      - name: TypeScript typecheck
+        run: npx tsc --noEmit
+
+      - name: ESLint
+        run: npm run lint
+
+      - name: Production build
+        run: npm run build
 
   docker-build:
     name: Docker image builds

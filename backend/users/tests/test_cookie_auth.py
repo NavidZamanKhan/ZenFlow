@@ -603,6 +603,9 @@ class AuthenticatedPasswordChangeSessionTests(TestCase):
         replay = APIClient().post(REFRESH_URL, {"refresh": old_laptop_refresh}, format="json")
         self.assertEqual(replay.status_code, status.HTTP_401_UNAUTHORIZED)
         self.assertEqual(self.phone.post(REFRESH_URL, {}, format="json").status_code, status.HTTP_401_UNAUTHORIZED)
+        # With CHECK_REVOKE_TOKEN enabled, the phone's existing access cookie is
+        # also revoked immediately without waiting for its 1-hour expiry.
+        self.assertEqual(self.phone.get(ME_URL).status_code, status.HTTP_401_UNAUTHORIZED)
 
     def test_new_password_works_and_old_password_fails(self):
         self.assertEqual(self._change_password_on_laptop().status_code, status.HTTP_200_OK)
@@ -651,10 +654,87 @@ class AuthenticatedPasswordChangeSessionTests(TestCase):
         self.assertIn("No active password reset request found", str(res6.data))
 
 
+@override_settings(GOOGLE_CLIENT_ID="test-client-id.apps.googleusercontent.com")
+class SetPasswordSessionRevocationTests(TestCase):
+    """
+    POST /api/auth/password/set/ (OAuth user setting a first password) must
+    revoke other sessions and re-issue cookies for the calling browser so
+    CHECK_REVOKE_TOKEN does not log the caller out.
+    """
+
+    SET_PASSWORD_URL = "/api/auth/password/set/"
+
+    def setUp(self):
+        cache.clear()
+        self.laptop = APIClient()
+        self.phone = APIClient()
+        claims = {
+            "iss": "https://accounts.google.com",
+            "email": "oauth-session@example.com",
+            "email_verified": True,
+            "name": "OAuth Session User",
+        }
+        with patch(VERIFY_GOOGLE, return_value=claims):
+            for device in (self.laptop, self.phone):
+                res = device.post(GOOGLE_URL, {"id_token": "valid-token"}, format="json")
+                self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.user = User.objects.get(email="oauth-session@example.com")
+        self.assertFalse(self.user.has_usable_password())
+
+    def test_set_password_reissues_cookies_for_caller_and_revokes_other_sessions(self):
+        old_laptop_access = self.laptop.cookies[settings.JWT_AUTH_COOKIE].value
+        old_laptop_refresh = self.laptop.cookies[settings.JWT_AUTH_REFRESH_COOKIE].value
+
+        response = self.laptop.post(
+            self.SET_PASSWORD_URL,
+            {"new_password": "BrandNewPass1!", "confirm_password": "BrandNewPass1!"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        self.assertEqual(response.data["message"], "Password set successfully.")
+        self.assertTrue(response.data["user"]["has_password"])
+        self.assertNotIn("tokens", response.data)
+        self.assertIn("csrfToken", response.data)
+
+        # Caller receives brand-new httpOnly cookies and stays seamlessly authenticated.
+        new_laptop_access = response.cookies[settings.JWT_AUTH_COOKIE].value
+        new_laptop_refresh = response.cookies[settings.JWT_AUTH_REFRESH_COOKIE].value
+        self.assertTrue(new_laptop_access)
+        self.assertTrue(new_laptop_refresh)
+        self.assertNotEqual(new_laptop_access, old_laptop_access)
+        self.assertNotEqual(new_laptop_refresh, old_laptop_refresh)
+        self.assertTrue(response.cookies[settings.JWT_AUTH_COOKIE]["httponly"])
+        self.assertTrue(response.cookies[settings.JWT_AUTH_REFRESH_COOKIE]["httponly"])
+
+        self.assertEqual(self.laptop.get(ME_URL).status_code, status.HTTP_200_OK)
+        self.assertEqual(self.laptop.post(REFRESH_URL, {}, format="json").status_code, status.HTTP_200_OK)
+
+        # Previous access token (even via Bearer) and refresh token are immediately invalid.
+        stale_bearer = APIClient()
+        stale_bearer.credentials(HTTP_AUTHORIZATION=f"Bearer {old_laptop_access}")
+        self.assertEqual(stale_bearer.get(ME_URL).status_code, status.HTTP_401_UNAUTHORIZED)
+        replay = APIClient().post(REFRESH_URL, {"refresh": old_laptop_refresh}, format="json")
+        self.assertEqual(replay.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        # Other signed-in devices are immediately logged out on both access and refresh.
+        self.assertEqual(self.phone.get(ME_URL).status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(self.phone.post(REFRESH_URL, {}, format="json").status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_failed_set_password_revokes_nothing(self):
+        response = self.laptop.post(
+            self.SET_PASSWORD_URL,
+            {"new_password": "weak", "confirm_password": "weak"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(self.laptop.get(ME_URL).status_code, status.HTTP_200_OK)
+        self.assertEqual(self.phone.get(ME_URL).status_code, status.HTTP_200_OK)
+
+
 class OriginConfigurationTests(TestCase):
     """
-    Test origin normalization, comma-separated parsing, localhost preservation,
-    independent cookie domain settings, and CSRF/CORS settings behavior.
+    Test origin normalization, comma-separated parsing, DEBUG-gated localhost
+    defaults, independent cookie domain settings, and CSRF/CORS settings behavior.
     """
 
     def test_normalize_origin_valid_cases(self):
@@ -711,11 +791,15 @@ class OriginConfigurationTests(TestCase):
         from config.settings import _parse_origins
 
         raw = " https://zenflowbd.vercel.app/ , 'https://custom.app:8443' , http://localhost:3000 "
-        parsed = _parse_origins(raw)
-        self.assertIn("https://zenflowbd.vercel.app", parsed)
-        self.assertIn("https://custom.app:8443", parsed)
-        self.assertIn("http://localhost:3000", parsed)
-        self.assertIn("http://127.0.0.1:3000", parsed)
+        parsed_prod = _parse_origins(raw, include_dev_defaults=False)
+        self.assertIn("https://zenflowbd.vercel.app", parsed_prod)
+        self.assertIn("https://custom.app:8443", parsed_prod)
+        # Explicitly listed localhost origin is preserved, unmentioned 127.0.0.1 is not appended.
+        self.assertIn("http://localhost:3000", parsed_prod)
+        self.assertNotIn("http://127.0.0.1:3000", parsed_prod)
+
+        parsed_dev = _parse_origins(raw, include_dev_defaults=True)
+        self.assertIn("http://127.0.0.1:3000", parsed_dev)
 
     def test_parse_origins_discards_invalid_origins(self):
         from config.settings import _parse_origins
@@ -724,7 +808,7 @@ class OriginConfigurationTests(TestCase):
             "ftp://bad.com, https://zenflowbd.vercel.app, javascript:alert(1), "
             "https://example.com/path, *, https://example.com:8443"
         )
-        parsed = _parse_origins(raw)
+        parsed = _parse_origins(raw, include_dev_defaults=False)
         self.assertIn("https://zenflowbd.vercel.app", parsed)
         self.assertIn("https://example.com:8443", parsed)
         self.assertNotIn("ftp://bad.com", parsed)
@@ -732,23 +816,49 @@ class OriginConfigurationTests(TestCase):
         self.assertNotIn("https://example.com/path", parsed)
         self.assertNotIn("*", parsed)
 
-    def test_parse_origins_preserves_localhost_even_with_custom_origins(self):
-        from config.settings import _parse_origins
+    def test_parse_origins_excludes_localhost_when_debug_false_and_includes_when_debug_true(self):
+        from config.settings import _default_origins_str, _parse_origins
 
-        parsed = _parse_origins("https://production.example.com")
-        self.assertIn("https://production.example.com", parsed)
-        self.assertIn("http://localhost:3000", parsed)
-        self.assertIn("http://127.0.0.1:3000", parsed)
+        parsed_prod = _parse_origins("https://production.example.com", include_dev_defaults=False)
+        self.assertEqual(parsed_prod, ["https://production.example.com"])
+        self.assertNotIn("http://localhost:3000", parsed_prod)
+        self.assertNotIn("http://127.0.0.1:3000", parsed_prod)
+
+        # Default (include_dev_defaults omitted) also fails closed without localhost origins.
+        self.assertEqual(
+            _parse_origins("https://production.example.com"),
+            ["https://production.example.com"],
+        )
+
+        parsed_dev = _parse_origins("https://production.example.com", include_dev_defaults=True)
+        self.assertIn("https://production.example.com", parsed_dev)
+        self.assertIn("http://localhost:3000", parsed_dev)
+        self.assertIn("http://127.0.0.1:3000", parsed_dev)
+
+        # Default origin string excludes localhost when DEBUG=False and includes it when DEBUG=True.
+        prod_defaults = _parse_origins(_default_origins_str(debug=False), include_dev_defaults=False)
+        self.assertEqual(prod_defaults, ["https://zenflowbd.vercel.app"])
+        dev_defaults = _parse_origins(_default_origins_str(debug=True), include_dev_defaults=True)
+        self.assertIn("http://localhost:3000", dev_defaults)
+        self.assertIn("http://127.0.0.1:3000", dev_defaults)
+        self.assertIn("https://zenflowbd.vercel.app", dev_defaults)
 
     def test_production_frontend_is_trusted_by_default(self):
         self.assertIn("https://zenflowbd.vercel.app", settings.CSRF_TRUSTED_ORIGINS)
         self.assertIn("https://zenflowbd.vercel.app", settings.CORS_ALLOWED_ORIGINS)
 
     def test_cors_credentials_and_origins_configuration(self):
+        from config import settings as settings_module
+
         self.assertTrue(settings.CORS_ALLOW_CREDENTIALS)
         self.assertFalse(settings.CORS_ALLOW_ALL_ORIGINS)
-        self.assertIn("http://localhost:3000", settings.CORS_ALLOWED_ORIGINS)
-        self.assertIn("http://127.0.0.1:3000", settings.CORS_ALLOWED_ORIGINS)
+        # Note: Django's test runner forces settings.DEBUG=False after module import,
+        # so compare against the import-time DEBUG flag used to build CORS_ALLOWED_ORIGINS.
+        if settings_module.DEBUG:
+            self.assertIn("http://localhost:3000", settings.CORS_ALLOWED_ORIGINS)
+            self.assertIn("http://127.0.0.1:3000", settings.CORS_ALLOWED_ORIGINS)
+        else:
+            self.assertNotIn("http://127.0.0.1:3000", settings.CORS_ALLOWED_ORIGINS)
 
     def test_csrf_cookie_domain_defaults_to_none_independently(self):
         self.assertIsNone(settings.CSRF_COOKIE_DOMAIN)
@@ -758,3 +868,82 @@ class OriginConfigurationTests(TestCase):
     def test_explicit_csrf_cookie_domain_handled_independently(self):
         self.assertEqual(settings.CSRF_COOKIE_DOMAIN, ".custom-csrf.com")
         self.assertEqual(settings.JWT_AUTH_COOKIE_DOMAIN, ".custom-jwt.com")
+
+
+class ProductionSecurityConfigurationTests(TestCase):
+    """Tests for production SECRET_KEY enforcement and deploy-time cache throttling checks."""
+
+    def test_secret_key_refuses_empty_or_insecure_values_in_production(self):
+        from django.core.exceptions import ImproperlyConfigured
+        from config.settings import _DEV_FALLBACK_SECRET_KEY, _resolve_secret_key
+
+        for bad_key in (
+            None,
+            "",
+            "   ",
+            _DEV_FALLBACK_SECRET_KEY,
+            "django-insecure-some-other-key",
+        ):
+            with self.subTest(raw_key=bad_key):
+                with self.assertRaises(ImproperlyConfigured):
+                    _resolve_secret_key(bad_key, debug=False)
+
+    def test_secret_key_accepts_valid_production_keys_and_dev_fallbacks(self):
+        from config.settings import _DEV_FALLBACK_SECRET_KEY, _resolve_secret_key
+
+        self.assertEqual(
+            _resolve_secret_key("prod-strong-random-secret-key-9f8e7d6c", debug=False),
+            "prod-strong-random-secret-key-9f8e7d6c",
+        )
+        self.assertEqual(
+            _resolve_secret_key("ci-secret-key-not-for-production", debug=False),
+            "ci-secret-key-not-for-production",
+        )
+        self.assertEqual(_resolve_secret_key("", debug=True), _DEV_FALLBACK_SECRET_KEY)
+        self.assertEqual(_resolve_secret_key(None, debug=True), _DEV_FALLBACK_SECRET_KEY)
+        self.assertEqual(
+            _resolve_secret_key("django-insecure-local-dev", debug=True),
+            "django-insecure-local-dev",
+        )
+
+    def test_deploy_check_warns_on_locmem_cache_in_production(self):
+        from django.core.checks import Tags, run_checks
+        from users.checks import CACHE_THROTTLE_WARNING_ID, LOCMEM_CACHE_BACKEND
+
+        locmem_caches = {
+            "default": {
+                "BACKEND": LOCMEM_CACHE_BACKEND,
+                "LOCATION": "zenflow-test",
+            }
+        }
+        redis_caches = {
+            "default": {
+                "BACKEND": "django.core.cache.backends.redis.RedisCache",
+                "LOCATION": "redis://localhost:6379/1",
+            }
+        }
+
+        # DEBUG=False + LocMemCache -> warning appears ONLY on --deploy checks.
+        with override_settings(DEBUG=False, CACHES=locmem_caches):
+            regular_ids = [
+                msg.id for msg in run_checks(tags=[Tags.security], include_deployment_checks=False)
+            ]
+            deploy_ids = [
+                msg.id for msg in run_checks(tags=[Tags.security], include_deployment_checks=True)
+            ]
+        self.assertNotIn(CACHE_THROTTLE_WARNING_ID, regular_ids)
+        self.assertIn(CACHE_THROTTLE_WARNING_ID, deploy_ids)
+
+        # DEBUG=False + RedisCache -> no warning even on --deploy checks.
+        with override_settings(DEBUG=False, CACHES=redis_caches):
+            deploy_ids = [
+                msg.id for msg in run_checks(tags=[Tags.security], include_deployment_checks=True)
+            ]
+        self.assertNotIn(CACHE_THROTTLE_WARNING_ID, deploy_ids)
+
+        # DEBUG=True + LocMemCache -> no warning on --deploy checks.
+        with override_settings(DEBUG=True, CACHES=locmem_caches):
+            deploy_ids = [
+                msg.id for msg in run_checks(tags=[Tags.security], include_deployment_checks=True)
+            ]
+        self.assertNotIn(CACHE_THROTTLE_WARNING_ID, deploy_ids)

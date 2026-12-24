@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useSyncExternalStore, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { AnimatePresence, motion } from 'framer-motion'
 import { X } from 'lucide-react'
@@ -15,17 +15,16 @@ interface ModalProps {
 
 // Same easing as SlideDrawer for a consistent motion language.
 const EASE = [0.32, 0.72, 0, 1] as const
+const emptySubscribe = () => () => {}
+const getClientSnapshot = () => true
+const getServerSnapshot = () => false
 
 /** Centered dialog styled to match the dashboard card treatment. Rendered in a portal to avoid parent transform/grid containment issues. */
 export function Modal({ open, title, onClose, children }: ModalProps) {
-  const [mounted, setMounted] = useState(false)
+  const mounted = useSyncExternalStore(emptySubscribe, getClientSnapshot, getServerSnapshot)
   const panelRef = useRef<HTMLDivElement>(null)
   const titleId = useId()
   useFocusTrap(open, panelRef, { lockScroll: true })
-
-  useEffect(() => {
-    setMounted(true)
-  }, [])
 
   useEffect(() => {
     if (!open) return
