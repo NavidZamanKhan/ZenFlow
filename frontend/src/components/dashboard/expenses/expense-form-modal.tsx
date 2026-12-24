@@ -110,7 +110,7 @@ function ExpenseForm({
       notes: expense?.notes ?? '',
       receiptImage: expense?.receiptImage ?? '',
       isRecurring: expense?.isRecurring ?? false,
-      recurringInterval: (expense?.recurringInterval as any) ?? '',
+      recurringInterval: expense?.recurringInterval ?? '',
       tags: expense?.tags.join(', ') ?? '',
     },
   })

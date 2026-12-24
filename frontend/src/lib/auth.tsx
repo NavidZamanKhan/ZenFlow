@@ -20,6 +20,10 @@ import {
   setSessionExpiredHandler,
 } from './api'
 import { clientCache } from './client-cache'
+import {
+  clearLegacyNotificationReadStorage,
+  notificationReadStateStore,
+} from './notification-read-state'
 
 // ---------------------------------------------------------------------------
 // Context type
@@ -77,6 +81,9 @@ function clearLegacyAuth(): void {
   // Older builds persisted JWTs in localStorage; tokens now live in
   // httpOnly cookies so anything left behind is dead weight.
   localStorage.removeItem('zenflow:tokens')
+  // Older builds persisted derived-notification read IDs under an unscoped key.
+  // Remove it so legacy state never lingers; per-user keys remain untouched.
+  clearLegacyNotificationReadStorage()
 }
 
 // ---------------------------------------------------------------------------
@@ -93,6 +100,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     clearSession()
     clearUser()
     clientCache.clear()
+    notificationReadStateStore.clearMemory()
     setIsAuthenticated(false)
     setUser(null)
   }, [])
@@ -143,6 +151,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         // Cookies are invalid/expired - clear everything
         clearSession()
         clearUser()
+        notificationReadStateStore.clearMemory()
         setIsAuthenticated(false)
         setUser(null)
       } finally {
@@ -155,6 +164,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [])
 
   const establishSession = useCallback((apiUser: Parameters<typeof toUser>[0]) => {
+    notificationReadStateStore.clearMemory()
     markSession()
     const u = toUser(apiUser)
     storeUser(u)

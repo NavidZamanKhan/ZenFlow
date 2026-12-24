@@ -72,3 +72,69 @@ export interface AnalyticsSummaryParams {
   /** Inclusive "YYYY-MM-DD" upper bound. */
   end?: string
 }
+
+export interface SpendingPoint {
+  key: string
+  amount: number
+  transactions: number
+}
+
+export interface CategoryBreakdown {
+  category: ExpenseCategory
+  amount: number
+  percentage: number
+  transactions: number
+}
+
+export interface PaymentBreakdown {
+  paymentMethod: PaymentMethod
+  amount: number
+  percentage: number
+  transactions: number
+}
+
+export interface CategoryMovement {
+  category: ExpenseCategory
+  amount: number
+  percentage: number | null
+}
+
+export interface SpendingDay {
+  date: string
+  amount: number
+  transactions: number
+}
+
+/** Minimal shape of the largest expense - satisfied by `Expense` and by the analytics summary. */
+export interface LargestExpense {
+  id: string
+  title: string
+  amount: number
+  currency: CurrencyCode
+  category: ExpenseCategory
+  date: string
+}
+
+export interface InsightsAnalytics {
+  total: number
+  thisMonth: number
+  lastMonth: number
+  averageDaily: number
+  averageMonthly: number
+  highestCategory: { category: ExpenseCategory; amount: number } | null
+  lowestCategory: CategoryBreakdown | null
+  totalTransactions: number
+  currentMonthTransactions: number
+  monthChangePercentage: number | null
+  monthlyTrend: SpendingPoint[]
+  categoryBreakdown: CategoryBreakdown[]
+  weeklySpending: SpendingPoint[]
+  dailySpending: SpendingPoint[]
+  paymentDistribution: PaymentBreakdown[]
+  biggestCategoryIncrease: CategoryMovement | null
+  biggestCategoryDecrease: CategoryMovement | null
+  mostActiveDay: SpendingDay | null
+  mostExpensiveDay: SpendingDay | null
+  largestExpense: LargestExpense | null
+  averageTransactionValue: number
+}

@@ -398,6 +398,42 @@ function DeleteAccountModal({
   onClose: () => void
   onOpenSetPassword: () => void
 }) {
+  const [confirmStep, setConfirmStep] = useState(false)
+
+  const handleClose = () => {
+    setConfirmStep(false)
+    onClose()
+  }
+
+  return (
+    <Modal
+      open={open}
+      title={open && confirmStep ? 'Confirm deletion' : 'Delete account'}
+      onClose={handleClose}
+    >
+      {open ? (
+        <DeleteAccountModalContent
+          confirmStep={confirmStep}
+          setConfirmStep={setConfirmStep}
+          onClose={handleClose}
+          onOpenSetPassword={onOpenSetPassword}
+        />
+      ) : null}
+    </Modal>
+  )
+}
+
+function DeleteAccountModalContent({
+  confirmStep,
+  setConfirmStep,
+  onClose,
+  onOpenSetPassword,
+}: {
+  confirmStep: boolean
+  setConfirmStep: (step: boolean) => void
+  onClose: () => void
+  onOpenSetPassword: () => void
+}) {
   const { user, logout } = useAuth()
   const hasPassword = Boolean(user?.hasPassword)
 
@@ -406,21 +442,7 @@ function DeleteAccountModal({
   const [otp, setOtp] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
-  const [confirmStep, setConfirmStep] = useState(false)
   const [submitting, setSubmitting] = useState(false)
-
-  // Reset internal state when modal closes
-  useEffect(() => {
-    if (!open) {
-      setOtpSent(false)
-      setSendingOtp(false)
-      setOtp('')
-      setPassword('')
-      setShowPassword(false)
-      setConfirmStep(false)
-      setSubmitting(false)
-    }
-  }, [open])
 
   const handleSendOtp = async () => {
     setSendingOtp(true)
@@ -475,8 +497,7 @@ function DeleteAccountModal({
   }
 
   return (
-    <Modal open={open} title={confirmStep ? 'Confirm deletion' : 'Delete account'} onClose={onClose}>
-      <div className="space-y-4">
+    <div className="space-y-4">
         {!hasPassword ? (
           // Google user without password -> prompt to set password first
           <div className="space-y-4">
@@ -651,8 +672,7 @@ function DeleteAccountModal({
             </div>
           </form>
         )}
-      </div>
-    </Modal>
+    </div>
   )
 }
 

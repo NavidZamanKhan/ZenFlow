@@ -4,7 +4,6 @@
 
 import {
   CurrencyCode,
-  CURRENCY_METADATA,
   formatMoney,
 } from './currency'
 

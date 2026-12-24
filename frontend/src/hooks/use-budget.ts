@@ -11,13 +11,18 @@ import { EXPENSE_CATEGORIES, type ExpenseCategory } from '@/types/expense'
 import {
   DEFAULT_BUDGET_THRESHOLDS,
   type Budget,
-  type BudgetValues,
   type ThresholdAlert,
 } from '@/types/budget'
 
 import type { CurrencyCode } from '@/lib/currency'
 import { useCurrency } from '@/lib/currency-context'
 import { clientCache } from '@/lib/client-cache'
+import {
+  getDisplayBudgetValues,
+  hasStoredBudgetValues,
+  resolveCategoryBudgetUpdate,
+  resolveMonthlyTotalUpdate,
+} from '@/lib/budget-currency'
 
 function emptyCategoryBudgets(): Record<ExpenseCategory, number> {
   return Object.fromEntries(
@@ -38,12 +43,6 @@ function createDefaultBudget(): Budget {
   }
 }
 
-function nonNegativeNumber(value: unknown, fallback = 0): number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0
-    ? value
-    : fallback
-}
-
 export const THRESHOLD_MIN = 1
 export const THRESHOLD_MAX = 200
 
@@ -62,21 +61,57 @@ export function useBudget() {
   const { user } = useAuth()
   const userEmail = user?.email ?? ''
   const cacheKey = userEmail ? `${userEmail}:budget` : ''
-  const { currency: activeCurrency, convert } = useCurrency()
+  const { currency: activeCurrency, rates } = useCurrency()
 
-  const [budget, setBudget] = useState<Budget>(() => {
-    return cacheKey ? clientCache.get<Budget>(cacheKey) ?? createDefaultBudget() : createDefaultBudget()
-  })
-  const [loading, setLoading] = useState<boolean>(() => {
-    return !cacheKey || !clientCache.has(cacheKey)
-  })
-  const [error, setError] = useState<string | null>(null)
+  const [defaultBudget] = useState<Budget>(() => createDefaultBudget())
   const [reloadKey, setReloadKey] = useState(0)
+  const requestKey = cacheKey ? `${cacheKey}:${reloadKey}` : ''
+  const [state, setState] = useState<{
+    cacheKey: string
+    budget: Budget
+    settledKey: string
+    error: string | null
+    errorKey: string
+  }>(() => {
+    const cached = cacheKey ? clientCache.get<Budget>(cacheKey) : undefined
+    return {
+      cacheKey,
+      budget: cached ?? defaultBudget,
+      settledKey: cached ? `${cacheKey}:0` : '',
+      error: null,
+      errorKey: '',
+    }
+  })
+
+  const cachedBudget = cacheKey ? clientCache.get<Budget>(cacheKey) : undefined
+  const budget = !cacheKey
+    ? defaultBudget
+    : state.cacheKey === cacheKey
+      ? state.budget
+      : (cachedBudget ?? defaultBudget)
+  const loading = !user || !cacheKey
+    ? false
+    : cachedBudget === undefined && state.settledKey !== requestKey
+  const error = cacheKey && state.errorKey === requestKey ? state.error : null
+
   const budgetRef = useRef(budget)
 
   useEffect(() => {
     budgetRef.current = budget
   }, [budget])
+
+  const applyBudget = useCallback(
+    (next: Budget) => {
+      budgetRef.current = next
+      setState((prev) => ({
+        ...prev,
+        cacheKey,
+        budget: next,
+        settledKey: requestKey,
+      }))
+    },
+    [cacheKey, requestKey],
+  )
 
   useEffect(() => {
     if (!cacheKey) return
@@ -84,45 +119,49 @@ export function useBudget() {
       const cached = clientCache.get<Budget>(cacheKey)
       if (cached) {
         budgetRef.current = cached
-        setBudget(cached)
-        setLoading(false)
+        setState((prev) => ({
+          ...prev,
+          cacheKey,
+          budget: cached,
+          settledKey: requestKey,
+        }))
       }
     })
     return unsubscribe
-  }, [cacheKey])
+  }, [cacheKey, requestKey])
 
   useEffect(() => {
-    if (!user || !cacheKey) {
-      setLoading(false)
-      return
-    }
+    if (!user || !cacheKey) return
 
     let cancelled = false
-    if (!clientCache.has(cacheKey)) {
-      setLoading(true)
-    }
-    setError(null)
 
     apiGetBudget()
       .then((fetchedBudget) => {
         if (cancelled) return
         clientCache.set(cacheKey, fetchedBudget)
         budgetRef.current = fetchedBudget
-        setBudget(fetchedBudget)
-        setError(null)
+        setState({
+          cacheKey,
+          budget: fetchedBudget,
+          settledKey: requestKey,
+          error: null,
+          errorKey: '',
+        })
       })
       .catch(() => {
         if (cancelled) return
-        setError('Could not load your budget.')
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
+        setState((prev) => ({
+          ...prev,
+          settledKey: requestKey,
+          error: 'Could not load your budget.',
+          errorKey: requestKey,
+        }))
       })
 
     return () => {
       cancelled = true
     }
-  }, [user, cacheKey, reloadKey])
+  }, [user, cacheKey, requestKey])
 
   const reload = useCallback(() => {
     setReloadKey((key) => key + 1)
@@ -131,81 +170,70 @@ export function useBudget() {
   const setMonthlyTotal = useCallback(
     async (monthlyTotal: number, currency?: CurrencyCode): Promise<boolean> => {
       const originalBudget = budgetRef.current
-      const optimisticBudget: Budget = {
-        ...originalBudget,
-        monthlyTotal: nonNegativeNumber(monthlyTotal),
-        currency: currency ?? originalBudget.currency,
-        updatedAt: new Date().toISOString(),
+      const inputCurrency = currency ?? activeCurrency
+      const resolved = resolveMonthlyTotalUpdate({
+        budget: originalBudget,
+        amount: monthlyTotal,
+        inputCurrency,
+        rates,
+      })
+
+      if (!resolved.ok) {
+        return false
       }
 
       // Optimistic 0ms update
-      clientCache.set(cacheKey, optimisticBudget)
-      budgetRef.current = optimisticBudget
-      setBudget(optimisticBudget)
+      if (cacheKey) clientCache.set(cacheKey, resolved.optimisticBudget)
+      applyBudget(resolved.optimisticBudget)
 
-      const patch: Partial<BudgetValues> = {
-        monthlyTotal: nonNegativeNumber(monthlyTotal),
+      try {
+        const updated = await apiUpdateBudget(resolved.patch)
+        if (cacheKey) clientCache.set(cacheKey, updated)
+        applyBudget(updated)
+        return true
+      } catch {
+        // Rollback
+        if (cacheKey) clientCache.set(cacheKey, originalBudget)
+        applyBudget(originalBudget)
+        return false
       }
-      if (currency) patch.currency = currency
-
-      apiUpdateBudget(patch)
-        .then((updated) => {
-          clientCache.set(cacheKey, updated)
-          budgetRef.current = updated
-          setBudget(updated)
-        })
-        .catch(() => {
-          // Rollback
-          clientCache.set(cacheKey, originalBudget)
-          budgetRef.current = originalBudget
-          setBudget(originalBudget)
-        })
-
-      return true
     },
-    [cacheKey],
+    [cacheKey, activeCurrency, rates, applyBudget],
   )
 
   const setCategoryBudget = useCallback(
     async (category: ExpenseCategory, amount: number, currency?: CurrencyCode): Promise<boolean> => {
       const originalBudget = budgetRef.current
-      const mergedCategories = {
-        ...originalBudget.categoryBudgets,
-        [category]: nonNegativeNumber(amount),
-      }
-      const optimisticBudget: Budget = {
-        ...originalBudget,
-        categoryBudgets: mergedCategories,
-        currency: currency ?? originalBudget.currency,
-        updatedAt: new Date().toISOString(),
+      const inputCurrency = currency ?? activeCurrency
+      const resolved = resolveCategoryBudgetUpdate({
+        budget: originalBudget,
+        category,
+        amount,
+        inputCurrency,
+        rates,
+      })
+
+      if (!resolved.ok) {
+        return false
       }
 
       // Optimistic 0ms update
-      clientCache.set(cacheKey, optimisticBudget)
-      budgetRef.current = optimisticBudget
-      setBudget(optimisticBudget)
+      if (cacheKey) clientCache.set(cacheKey, resolved.optimisticBudget)
+      applyBudget(resolved.optimisticBudget)
 
-      const patch: Partial<BudgetValues> = {
-        categoryBudgets: mergedCategories,
+      try {
+        const updated = await apiUpdateBudget(resolved.patch)
+        if (cacheKey) clientCache.set(cacheKey, updated)
+        applyBudget(updated)
+        return true
+      } catch {
+        // Rollback
+        if (cacheKey) clientCache.set(cacheKey, originalBudget)
+        applyBudget(originalBudget)
+        return false
       }
-      if (currency) patch.currency = currency
-
-      apiUpdateBudget(patch)
-        .then((updated) => {
-          clientCache.set(cacheKey, updated)
-          budgetRef.current = updated
-          setBudget(updated)
-        })
-        .catch(() => {
-          // Rollback
-          clientCache.set(cacheKey, originalBudget)
-          budgetRef.current = originalBudget
-          setBudget(originalBudget)
-        })
-
-      return true
     },
-    [cacheKey],
+    [cacheKey, activeCurrency, rates, applyBudget],
   )
 
   const setWarningThresholds = useCallback(
@@ -221,25 +249,22 @@ export function useBudget() {
       }
 
       // Optimistic 0ms update
-      clientCache.set(cacheKey, optimisticBudget)
-      budgetRef.current = optimisticBudget
-      setBudget(optimisticBudget)
+      if (cacheKey) clientCache.set(cacheKey, optimisticBudget)
+      applyBudget(optimisticBudget)
 
       try {
         const updated = await apiUpdateBudget({ warningThresholds: normalized })
-        clientCache.set(cacheKey, updated)
-        budgetRef.current = updated
-        setBudget(updated)
+        if (cacheKey) clientCache.set(cacheKey, updated)
+        applyBudget(updated)
         return true
       } catch {
         // Rollback
-        clientCache.set(cacheKey, originalBudget)
-        budgetRef.current = originalBudget
-        setBudget(originalBudget)
+        if (cacheKey) clientCache.set(cacheKey, originalBudget)
+        applyBudget(originalBudget)
         return false
       }
     },
-    [cacheKey],
+    [cacheKey, applyBudget],
   )
 
   const recordThresholdAlerts = useCallback(
@@ -253,43 +278,25 @@ export function useBudget() {
         const res = await apiRecordThresholdAlerts(month, alerts)
         if (res.recorded.length > 0) {
           const freshBudget = await apiGetBudget()
-          budgetRef.current = freshBudget
-          setBudget(freshBudget)
+          if (cacheKey) clientCache.set(cacheKey, freshBudget)
+          applyBudget(freshBudget)
         }
         return res.recorded
       } catch {
         return []
       }
     },
-    [],
+    [cacheKey, applyBudget],
   )
 
-  const budgetCurrency = budget.currency || 'BDT'
+  const displayValues = useMemo(
+    () => getDisplayBudgetValues(budget, activeCurrency, rates),
+    [budget, activeCurrency, rates],
+  )
 
-  const displayMonthlyTotal = useMemo(() => {
-    if (!budget.monthlyTotal) return 0
-    if (budgetCurrency === activeCurrency) return budget.monthlyTotal
-    return convert(budget.monthlyTotal, budgetCurrency)
-  }, [budget.monthlyTotal, budgetCurrency, activeCurrency, convert])
-
-  const displayCategoryBudgets = useMemo(() => {
-    const res: Record<ExpenseCategory, number> = {} as Record<ExpenseCategory, number>
-    for (const cat of EXPENSE_CATEGORIES) {
-      const raw = budget.categoryBudgets[cat] ?? 0
-      if (!raw) {
-        res[cat] = 0
-      } else if (budgetCurrency === activeCurrency) {
-        res[cat] = raw
-      } else {
-        res[cat] = convert(raw, budgetCurrency)
-      }
-    }
-    return res
-  }, [budget.categoryBudgets, budgetCurrency, activeCurrency, convert])
-
-  const hasBudget =
-    displayMonthlyTotal > 0 ||
-    Object.values(displayCategoryBudgets).some((amount: number) => amount > 0)
+  const displayMonthlyTotal = displayValues.monthlyTotal
+  const displayCategoryBudgets = displayValues.categoryBudgets
+  const hasBudget = hasStoredBudgetValues(budget)
 
   return {
     budget,

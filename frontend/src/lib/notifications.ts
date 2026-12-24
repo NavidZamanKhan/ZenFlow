@@ -27,7 +27,7 @@ export type DeriveNotificationsParams = {
   expenses: Expense[]
   budget: Budget
   events: CalendarEvent[]
-  readIds: Set<string>
+  readIds: ReadonlySet<string>
   /** Display currency every budget figure is evaluated and formatted in. */
   currency?: CurrencyCode
   /**

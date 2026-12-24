@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import FullCalendar from '@fullcalendar/react'
 import dayGridPlugin from '@fullcalendar/daygrid'
 import timeGridPlugin from '@fullcalendar/timegrid'
@@ -52,8 +52,13 @@ function initialVisibleRange(now = new Date()): EventRange {
   return { start: start.toISOString(), end: end.toISOString() }
 }
 
+const emptySubscribe = () => () => {}
+const getClientSnapshot = () => true
+const getServerSnapshot = () => false
+
 export function CalendarPage() {
   const isMd = useMediaQuery('(min-width: 768px)')
+  const viewReady = useSyncExternalStore(emptySubscribe, getClientSnapshot, getServerSnapshot)
   // Only the visible window is requested from the API (?start=&end=).
   const [visibleRange, setVisibleRange] = useState<EventRange>(() => initialVisibleRange())
   const {
@@ -74,8 +79,13 @@ export function CalendarPage() {
 
   const calendarRef = useRef<FullCalendar>(null)
   const [title, setTitle] = useState('')
-  const [activeView, setActiveView] = useState<ViewId>('listWeek')
-  const [viewReady, setViewReady] = useState(false)
+  const initialView: ViewId = isMd ? 'dayGridMonth' : 'listWeek'
+  const [viewSelection, setViewSelection] = useState<{
+    forInitial: ViewId
+    view: ViewId
+  } | null>(null)
+  const activeView: ViewId =
+    viewSelection && viewSelection.forInitial === initialView ? viewSelection.view : initialView
 
   const [formOpen, setFormOpen] = useState(false)
   const [editing, setEditing] = useState<CalendarEvent | null>(null)
@@ -85,14 +95,7 @@ export function CalendarPage() {
   const loading = eventsLoading || tasksLoading
   const loadError = eventsError || tasksError
 
-  // Pick a phone-friendly default once media query is known; remount calendar via key.
-  useEffect(() => {
-    setActiveView(isMd ? 'dayGridMonth' : 'listWeek')
-    setViewReady(true)
-  }, [isMd])
-
   const views = isMd ? DESKTOP_VIEWS : MOBILE_VIEWS
-  const initialView = isMd ? 'dayGridMonth' : 'listWeek'
 
   const openCreateToday = () => {
     const day = toISODate(new Date())
@@ -126,13 +129,13 @@ export function CalendarPage() {
   const getApi = () => calendarRef.current?.getApi()
 
   const changeView = (view: ViewId) => {
-    setActiveView(view)
+    setViewSelection({ forInitial: initialView, view })
     getApi()?.changeView(view)
   }
 
   const onDatesSet = (arg: DatesSetArg) => {
     setTitle(arg.view.title)
-    setActiveView(arg.view.type as ViewId)
+    setViewSelection({ forInitial: initialView, view: arg.view.type as ViewId })
     // arg.end is exclusive; the store merges windows so revisiting a month is instant.
     const next = { start: arg.start.toISOString(), end: arg.end.toISOString() }
     setVisibleRange((prev) => (prev.start === next.start && prev.end === next.end ? prev : next))

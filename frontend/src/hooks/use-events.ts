@@ -99,13 +99,13 @@ export function useDayRange(fromDays: number, toDays: number): EventRange {
 
 // -- Hook -------------------------------------------------------------------
 
-export function useEvents(range?: EventRange) {
+export function useEvents(range: EventRange) {
   const { user } = useAuth()
   const userEmail = user?.email ?? ''
   const cacheKey = userEmail ? `${userEmail}:events` : ''
 
-  const normalized = useMemo(() => (range ? normalizeRange(range) : undefined), [range])
-  const rangeKey = normalized ? `${normalized.start}|${normalized.end}` : ''
+  const normalized = useMemo(() => normalizeRange(range), [range])
+  const rangeKey = `${normalized.start}|${normalized.end}`
 
   const readStore = useCallback(
     (): EventsStore => (cacheKey ? clientCache.get<EventsStore>(cacheKey) ?? EMPTY_STORE : EMPTY_STORE),
